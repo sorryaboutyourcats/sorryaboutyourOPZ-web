@@ -151,7 +151,7 @@ const BG_FLASH_TO = new THREE.Color(0.9, 0.9, 0.9);
 export class MarioScene implements VisualizerScene {
   readonly id = 'mario' as const;
   readonly keyBinding = '1';
-  readonly name = 'Mario & The Gang';
+  readonly name = 'Mario & Friend';
   readonly description = 'Exact port of Assets/mario.unity (OP-Z Ch 1-8 dancers + Snare BG flash)';
 
   readonly scene = new THREE.Scene();

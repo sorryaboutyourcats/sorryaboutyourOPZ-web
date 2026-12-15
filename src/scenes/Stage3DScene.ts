@@ -7,8 +7,8 @@ const COLS_PER_ROW = 24;
 
 export class Stage3DScene implements VisualizerScene {
   readonly id = 'stage3d' as const;
-  readonly keyBinding = '3';
-  readonly name = '3D Stage (OP-Z Walls)';
+  readonly keyBinding = '6';
+  readonly name = 'Lines';
   readonly description = '8-row 3D reactive pillar stage with native VR & AR passthrough support';
   readonly supportsNativeXr = true;
 

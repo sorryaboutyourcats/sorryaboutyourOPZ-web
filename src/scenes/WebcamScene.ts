@@ -9,8 +9,8 @@ export interface WebcamCameraDevice {
 
 export class WebcamScene implements VisualizerScene {
   readonly id = 'webcam' as const;
-  readonly keyBinding = '2';
-  readonly name = 'sorryaboutyourwebcam';
+  readonly keyBinding = '7';
+  readonly name = 'Webcam';
   readonly description = 'Live webcam canvas with OP-Z punch-in shaders (plus reactive standby test card)';
 
   readonly scene = new THREE.Scene();

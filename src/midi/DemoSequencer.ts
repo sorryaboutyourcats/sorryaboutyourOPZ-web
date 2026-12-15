@@ -13,6 +13,8 @@ const STEP_PATTERN: ReadonlyArray<readonly DemoEvent[]> = [
   [
     { channel: 1, note: 60, velocity: 1.0, durationSteps: 1 },
     { channel: 5, note: 36, velocity: 0.9, durationSteps: 2 },
+    { channel: 6, note: 69, velocity: 0.85, durationSteps: 2 },
+    { channel: 7, note: 64, velocity: 0.72, durationSteps: 1 },
     { channel: 8, note: 60, velocity: 0.75, durationSteps: 4 },
   ],
   // Step 1
@@ -111,6 +113,7 @@ export class DemoSequencer {
     this.playing = true;
     this.stepAccumulator = 0;
     this.stepCount = 0;
+    this.midiBus.triggerClock('start', this.bpm);
     this.fireStep(0);
     this.notify();
   }
@@ -120,6 +123,7 @@ export class DemoSequencer {
     this.playing = false;
     this.activeReleases = [];
     this.midiBus.releaseAllVirtualNotes('demo');
+    this.midiBus.triggerClock('stop', this.bpm);
     this.notify();
   }
 
@@ -141,6 +145,14 @@ export class DemoSequencer {
   }
 
   private fireStep(globalStep: number): void {
+    if (globalStep === 0) {
+      this.midiBus.triggerClock('clock', this.bpm);
+    } else {
+      for (let tick = 0; tick < 6; tick++) {
+        this.midiBus.triggerClock('clock', this.bpm);
+      }
+    }
+
     // Release expired notes
     const remaining: typeof this.activeReleases = [];
     for (const item of this.activeReleases) {

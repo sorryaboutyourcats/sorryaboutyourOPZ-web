@@ -82,51 +82,51 @@ function bootstrap(): void {
     {
       id: 'mario',
       key: '1',
-      label: 'Mario',
+      label: 'Mario & Friend',
       title: marioScene.name,
       description: marioScene.description,
     },
     {
-      id: 'webcam',
-      key: '2',
-      label: 'Webcam',
-      title: webcamScene.name,
-      description: webcamScene.description,
-    },
-    {
-      id: 'stage3d',
-      key: '3',
-      label: '3D Stage',
-      title: stage3DScene.name,
-      description: stage3DScene.description,
-    },
-    {
-      id: 'kirapolygraph',
-      key: '4',
-      label: 'Kira Polygraph',
-      title: kiraPolygraphScene.name,
-      description: kiraPolygraphScene.description,
-    },
-    {
       id: 'catnipbrigade',
-      key: '5',
-      label: 'Catnip Brigade',
+      key: '2',
+      label: 'Mow Meow',
       title: catnipBrigadeScene.name,
       description: catnipBrigadeScene.description,
     },
     {
+      id: 'bardocrossing',
+      key: '3',
+      label: 'Tunnel',
+      title: bardoCrossingScene.name,
+      description: bardoCrossingScene.description,
+    },
+    {
+      id: 'kirapolygraph',
+      key: '4',
+      label: 'Kirapoly',
+      title: kiraPolygraphScene.name,
+      description: kiraPolygraphScene.description,
+    },
+    {
       id: 'tombolavault',
-      key: '6',
-      label: 'Tombola Vault',
+      key: '5',
+      label: 'Tombola',
       title: tombolaVaultScene.name,
       description: tombolaVaultScene.description,
     },
     {
-      id: 'bardocrossing',
+      id: 'stage3d',
+      key: '6',
+      label: 'Lines',
+      title: stage3DScene.name,
+      description: stage3DScene.description,
+    },
+    {
+      id: 'webcam',
       key: '7',
-      label: 'Bardo Crossing',
-      title: bardoCrossingScene.name,
-      description: bardoCrossingScene.description,
+      label: 'Webcam',
+      title: webcamScene.name,
+      description: webcamScene.description,
     },
   ];
   const modeByKey = new Map<string, VisualizerModeId>(modes.map((m) => [m.key, m.id]));
@@ -218,13 +218,18 @@ function bootstrap(): void {
   });
   void xrRig.checkSupport();
 
-  // Forward OP-Z MIDI notes & CCs to active scene and XR stage
+  // Forward OP-Z MIDI notes, CCs & clock transport to scenes and XR stage
   midiBus.onNote((ev) => {
     activeScene.onNote(ev);
     xrRig.onNote(ev);
   });
   midiBus.onCC((ev) => {
     activeScene.onCC?.(ev);
+  });
+  midiBus.onClock((ev) => {
+    for (const scene of Object.values(scenes)) {
+      scene.onClock?.(ev);
+    }
   });
 
   // Keyboard shortcuts

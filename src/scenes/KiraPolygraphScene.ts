@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type { MidiCCEvent, MidiClockEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
 import type { VisualizerScene } from './VisualizerScene';
 
 interface RisoPalette {
@@ -8,6 +8,7 @@ interface RisoPalette {
   paperRgb: [number, number, number];
   ink: string;
   guide: string;
+  dotColor: string;
   isDark: boolean;
   accents: readonly string[];
 }
@@ -19,6 +20,7 @@ const PALETTES: readonly RisoPalette[] = [
     paperRgb: [244, 239, 230],
     ink: '#1e2026',
     guide: 'rgba(30, 32, 38, 0.16)',
+    dotColor: 'rgba(30, 32, 38, 0.055)',
     isDark: false,
     accents: ['#e84a36', '#2b59c3', '#f2a922', '#1b998b', '#7b4b94', '#1e2026'],
   },
@@ -28,6 +30,7 @@ const PALETTES: readonly RisoPalette[] = [
     paperRgb: [247, 234, 217],
     ink: '#241921',
     guide: 'rgba(36, 25, 33, 0.16)',
+    dotColor: 'rgba(36, 25, 33, 0.055)',
     isDark: false,
     accents: ['#ff5e4d', '#ff9b3d', '#d93870', '#316b83', '#6b4984', '#241921'],
   },
@@ -37,6 +40,7 @@ const PALETTES: readonly RisoPalette[] = [
     paperRgb: [15, 19, 26],
     ink: '#f1ede4',
     guide: 'rgba(241, 237, 228, 0.16)',
+    dotColor: 'rgba(241, 237, 228, 0.07)',
     isDark: true,
     accents: ['#ff6b57', '#5aa9ff', '#ffcb47', '#3ce0c4', '#c78cff', '#f1ede4'],
   },
@@ -94,8 +98,9 @@ interface ChordBloom {
   maxLife: number;
 }
 
-interface ConstellationNode {
-  xNorm: number;
+interface StepNode {
+  step: number;
+  active: boolean;
   yTarget: number;
   yCurrent: number;
   yVel: number;
@@ -105,19 +110,18 @@ interface ConstellationNode {
 
 const MATRIX_COLS = 16;
 const MATRIX_ROWS = 9;
+const STEP_COUNT = 16;
 const MAX_RINGS = 28;
 const MAX_ZIGZAGS = 20;
 const MAX_STAMPS = 22;
-const MAX_ARP_NODES = 18;
 const MAX_BLOOMS = 18;
-const MAX_LEAD_NODES = 18;
 
 export class KiraPolygraphScene implements VisualizerScene {
   readonly id = 'kirapolygraph' as const;
   readonly keyBinding = '4';
-  readonly name = 'Kira Polygraph';
+  readonly name = 'Kirapoly';
   readonly description =
-    'Processing-inspired paper-and-ink generative geometry (homage to I Am Robot and Proud)';
+    'Processing-inspired paper-and-ink 16-step polygraph (homage to I Am Robot and Proud)';
 
   readonly scene = new THREE.Scene();
   readonly camera: THREE.OrthographicCamera;
@@ -132,7 +136,7 @@ export class KiraPolygraphScene implements VisualizerScene {
   private needsClearPaper = true;
 
   // Controls (CC 1-4)
-  private trailPersistence = 0.72;
+  private trailPersistence = 0.42;
   private compassSpinRate = 0.16;
   private strokeScale = 1.0;
   private paletteIdx = 0;
@@ -155,10 +159,18 @@ export class KiraPolygraphScene implements VisualizerScene {
   private zigzags: ZigZagSweep[] = [];
   private stamps: BauhausStamp[] = [];
   private blooms: ChordBloom[] = [];
-  private leadNodes: ConstellationNode[] = [];
-  private leadCursor = 0;
-  private arpNodes: ConstellationNode[] = [];
-  private arpCursor = 0;
+
+  // Fixed 16-step OP-Z Lead & Arp tracks (column 0 = leftmost .. column 15 = rightmost)
+  private leadSlots: StepNode[] = [];
+  private arpSlots: StepNode[] = [];
+  private clockTicks = -1;
+  private clockRunning = false;
+  private lastClockMs = 0;
+  private currentStep = 0;
+  private leadFallbackStep = 0;
+  private arpFallbackStep = 0;
+  private lastNoteMs = 0;
+  private previewMode = true;
 
   private tapeSpeed = 1.0;
   private tapeAlteration = 0;
@@ -184,23 +196,27 @@ export class KiraPolygraphScene implements VisualizerScene {
     this.mesh = new THREE.Mesh(geom, mat);
     this.scene.add(this.mesh);
 
-    // Seed gentle initial Lead + Arp dual-pen polygraph nodes
-    for (let i = 0; i < 6; i++) {
-      this.leadNodes.push({
-        xNorm: 0.18 + (i / 5) * 0.64,
-        yTarget: 0.44 + Math.sin(i * 1.1) * 0.12,
-        yCurrent: 0.44 + Math.sin(i * 1.1) * 0.12,
+    // Pre-allocate all 16 fixed step slots and seed a subtle resting preview until first play/start
+    for (let i = 0; i < STEP_COUNT; i++) {
+      const leadY = 0.48 + Math.sin(i * 0.55) * 0.09;
+      const arpY = 0.36 - Math.cos(i * 0.55) * 0.08;
+      this.leadSlots.push({
+        step: i,
+        active: true,
+        yTarget: leadY,
+        yCurrent: leadY,
         yVel: 0,
         colorIdx: i % 5,
-        age: i * 0.25,
+        age: 1.5,
       });
-      this.arpNodes.push({
-        xNorm: 0.14 + (i / 5) * 0.72,
-        yTarget: 0.36 - Math.cos(i * 1.25) * 0.11,
-        yCurrent: 0.36 - Math.cos(i * 1.25) * 0.11,
+      this.arpSlots.push({
+        step: i,
+        active: true,
+        yTarget: arpY,
+        yCurrent: arpY,
         yVel: 0,
         colorIdx: (i + 2) % 5,
-        age: i * 0.25,
+        age: 1.5,
       });
     }
   }
@@ -330,53 +346,45 @@ export class KiraPolygraphScene implements VisualizerScene {
         break;
       }
       case 6: {
-        // Lead: spring-connected pitch constellation polyline across the canvas
-        this.leadCursor = (this.leadCursor + 1) % MAX_LEAD_NODES;
-        const xNorm = 0.1 + (this.leadCursor / (MAX_LEAD_NODES - 1)) * 0.8;
+        // Lead: exact 16-step OP-Z horizontal slot
+        if (this.previewMode) this.clearPreview();
+        const step = this.resolveStep('lead');
+        this.lastNoteMs = performance.now();
         const pitchNorm = (event.note % 24) / 23;
-        const yTarget = 0.68 - pitchNorm * 0.46;
-        if (this.leadNodes.length < MAX_LEAD_NODES) {
-          this.leadNodes.push({
-            xNorm,
-            yTarget,
-            yCurrent: yTarget + 0.09,
-            yVel: -0.9 * vel,
-            colorIdx,
-            age: 0,
-          });
+        const yTarget = 0.64 - pitchNorm * 0.4;
+        const slot = this.leadSlots[step];
+        if (!slot.active) {
+          slot.active = true;
+          slot.yTarget = yTarget;
+          slot.yCurrent = yTarget + 0.04;
+          slot.yVel = -0.35 * vel;
         } else {
-          const node = this.leadNodes[this.leadCursor];
-          node.xNorm = xNorm;
-          node.yTarget = yTarget;
-          node.yVel -= 1.15 * vel;
-          node.colorIdx = colorIdx;
-          node.age = 0;
+          slot.yTarget = yTarget;
+          slot.yVel -= 0.7 * vel;
         }
+        slot.colorIdx = colorIdx;
+        slot.age = 0;
         break;
       }
       case 7: {
-        // Arp: companion polygraph pitch trace mirroring & interlocking with Lead
-        this.arpCursor = (this.arpCursor + 1) % MAX_ARP_NODES;
-        const xNorm = 0.08 + (this.arpCursor / (MAX_ARP_NODES - 1)) * 0.84;
+        // Arp: exact 16-step companion polygraph slot
+        if (this.previewMode) this.clearPreview();
+        const step = this.resolveStep('arp');
+        this.lastNoteMs = performance.now();
         const pitchNorm = (event.note % 24) / 23;
-        const yTarget = 0.54 - pitchNorm * 0.38;
-        if (this.arpNodes.length < MAX_ARP_NODES) {
-          this.arpNodes.push({
-            xNorm,
-            yTarget,
-            yCurrent: yTarget - 0.08,
-            yVel: 0.95 * vel,
-            colorIdx,
-            age: 0,
-          });
+        const yTarget = 0.56 - pitchNorm * 0.36;
+        const slot = this.arpSlots[step];
+        if (!slot.active) {
+          slot.active = true;
+          slot.yTarget = yTarget;
+          slot.yCurrent = yTarget - 0.04;
+          slot.yVel = 0.35 * vel;
         } else {
-          const node = this.arpNodes[this.arpCursor];
-          node.xNorm = xNorm;
-          node.yTarget = yTarget;
-          node.yVel += 1.15 * vel;
-          node.colorIdx = colorIdx;
-          node.age = 0;
+          slot.yTarget = yTarget;
+          slot.yVel += 0.7 * vel;
         }
+        slot.colorIdx = colorIdx;
+        slot.age = 0;
         break;
       }
       case 8: {
@@ -404,9 +412,63 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
   }
 
+  private clearPreview(): void {
+    this.previewMode = false;
+    for (let i = 0; i < STEP_COUNT; i++) {
+      this.leadSlots[i].active = false;
+      this.arpSlots[i].active = false;
+    }
+  }
+
+  private resolveStep(kind: 'lead' | 'arp'): number {
+    const now = performance.now();
+    if (this.clockRunning && now - this.lastClockMs < 1500) {
+      return this.currentStep;
+    }
+    if (now - this.lastNoteMs > 3500) {
+      this.leadFallbackStep = 0;
+      this.arpFallbackStep = 0;
+    }
+    if (kind === 'lead') {
+      const step = this.leadFallbackStep;
+      this.leadFallbackStep = (this.leadFallbackStep + 1) % STEP_COUNT;
+      return step;
+    }
+    const step = this.arpFallbackStep;
+    this.arpFallbackStep = (this.arpFallbackStep + 1) % STEP_COUNT;
+    return step;
+  }
+
+  onClock(event: MidiClockEvent): void {
+    const now = performance.now();
+    if (event.type === 'start') {
+      this.clockTicks = -1;
+      this.clockRunning = true;
+      this.lastClockMs = now;
+      this.currentStep = 0;
+      this.leadFallbackStep = 0;
+      this.arpFallbackStep = 0;
+      this.clearPreview();
+    } else if (event.type === 'continue') {
+      this.clockRunning = true;
+      this.lastClockMs = now;
+    } else if (event.type === 'stop') {
+      this.clockRunning = false;
+      this.clockTicks = -1;
+      this.currentStep = 0;
+      this.leadFallbackStep = 0;
+      this.arpFallbackStep = 0;
+    } else if (event.type === 'clock') {
+      this.clockTicks += 1;
+      this.clockRunning = true;
+      this.lastClockMs = now;
+      this.currentStep = Math.floor(Math.max(0, this.clockTicks) / 6) % STEP_COUNT;
+    }
+  }
+
   onCC(event: MidiCCEvent): void {
     if (event.cc === 1) {
-      this.trailPersistence = 0.25 + event.value * 0.68;
+      this.trailPersistence = 0.15 + event.value * 0.65;
     } else if (event.cc === 2) {
       this.compassSpinRate = 0.04 + event.value * 0.85;
     } else if (event.cc === 3) {
@@ -484,16 +546,18 @@ export class KiraPolygraphScene implements VisualizerScene {
         if (b.life >= b.maxLife) this.blooms.splice(i, 1);
       }
 
-      for (const node of this.leadNodes) {
+      for (const node of this.leadSlots) {
+        if (!node.active) continue;
         node.age += safeDt;
-        const f = 140 * (node.yTarget - node.yCurrent) - 14 * node.yVel;
+        const f = 180 * (node.yTarget - node.yCurrent) - 22 * node.yVel;
         node.yVel += f * safeDt;
         node.yCurrent += node.yVel * safeDt;
       }
 
-      for (const node of this.arpNodes) {
+      for (const node of this.arpSlots) {
+        if (!node.active) continue;
         node.age += safeDt;
-        const f = 165 * (node.yTarget - node.yCurrent) - 13 * node.yVel;
+        const f = 190 * (node.yTarget - node.yCurrent) - 22 * node.yVel;
         node.yVel += f * safeDt;
         node.yCurrent += node.yVel * safeDt;
       }
@@ -516,8 +580,8 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.fillRect(0, 0, w, h);
       this.needsClearPaper = false;
     } else {
-      // Soft trail persistence fade back to clean paper
-      const fadeAlpha = 1 - this.trailPersistence * 0.65;
+      // Crisp trail persistence fade so traces stay clean without ghost cobwebs
+      const fadeAlpha = 1 - this.trailPersistence * 0.42;
       const [pr, pg, pb] = palette.paperRgb;
       ctx.fillStyle = `rgba(${pr}, ${pg}, ${pb}, ${fadeAlpha.toFixed(3)})`;
       ctx.fillRect(0, 0, w, h);
@@ -550,7 +614,7 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
     ctx.restore();
 
-    // 2. Subtle 16x9 Tenori-On drafting dot matrix + Ch 3 Perc halos
+    // 2. Subtle 16x9 Tenori-On drafting dot matrix (faded softly into background) + Ch 3 Perc halos
     const padX = w * 0.08;
     const padY = h * 0.1;
     const spanX = w - padX * 2;
@@ -567,13 +631,18 @@ export class KiraPolygraphScene implements VisualizerScene {
         const idx = r * MATRIX_COLS + c;
         const x = padX + (c / (MATRIX_COLS - 1)) * spanX;
         const y = padY + (r / (MATRIX_ROWS - 1)) * spanY;
-        const breathe = 1.6 + Math.sin(elapsed * 1.4 + c * 0.35 + r * 0.5) * 0.45;
+        const dx = c / (MATRIX_COLS - 1) - 0.5;
+        const dy = r / (MATRIX_ROWS - 1) - 0.5;
+        const distNorm = Math.min(1, Math.hypot(dx * 1.4, dy * 1.4));
+        const breathe = 1.05 + Math.sin(elapsed * 1.4 + c * 0.35 + r * 0.5) * 0.22;
         const energy = this.matrixEnergy[idx];
 
-        ctx.fillStyle = palette.guide;
+        ctx.globalAlpha = Math.max(0.22, 1 - distNorm * 0.65);
+        ctx.fillStyle = palette.dotColor;
         ctx.beginPath();
         ctx.arc(x, y, breathe, 0, Math.PI * 2);
         ctx.fill();
+        ctx.globalAlpha = 1;
 
         if (energy > 0.02) {
           const color = palette.accents[this.matrixColor[idx] % palette.accents.length];
@@ -738,38 +807,68 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.restore();
     }
 
-    // 8. Ch 6 Lead: Pitch constellation polyline with circular node pins & vertical stems
-    if (this.leadNodes.length > 1) {
-      const sorted = [...this.leadNodes].sort((a, b) => a.xNorm - b.xNorm);
-      ctx.save();
-      ctx.strokeStyle = palette.ink;
-      ctx.lineWidth = 1.9 * this.strokeScale;
-      ctx.globalAlpha = 0.82;
+    // Subtle 16-step OP-Z horizontal tick rail (step 0 leftmost .. step 15 rightmost)
+    ctx.save();
+    for (let i = 0; i < STEP_COUNT; i++) {
+      const tx = padX + (i / (STEP_COUNT - 1)) * spanX;
+      const isNow = this.clockRunning && i === this.currentStep;
+      ctx.strokeStyle = isNow ? palette.accents[0] : palette.guide;
+      ctx.globalAlpha = isNow ? 0.72 : 0.32;
+      ctx.lineWidth = (isNow ? 1.8 : 1.0) * this.strokeScale;
       ctx.beginPath();
-      for (let i = 0; i < sorted.length; i++) {
-        const px = sorted[i].xNorm * w;
-        const py = sorted[i].yCurrent * h;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
+      ctx.moveTo(tx, h * 0.715);
+      ctx.lineTo(tx, h * 0.715 + (isNow ? 8 : 4));
       ctx.stroke();
+    }
+    ctx.restore();
 
-      for (const node of sorted) {
-        const px = node.xNorm * w;
-        const py = node.yCurrent * h;
-        const fresh = Math.max(0, 1 - node.age * 0.45);
-        const accent = palette.accents[node.colorIdx % palette.accents.length];
+    const activeLead = this.leadSlots.filter((s) => s.active);
+    const activeArp = this.arpSlots.filter((s) => s.active);
 
-        // Thin vertical stem to baseline
-        ctx.strokeStyle = palette.guide;
-        ctx.lineWidth = 1.1 * this.strokeScale;
+    // Whisper-thin vertical harmonic tie-lines ONLY where Lead & Arp share the exact same step column
+    ctx.save();
+    ctx.strokeStyle = palette.guide;
+    ctx.lineWidth = 1.0 * this.strokeScale;
+    ctx.globalAlpha = 0.45;
+    for (let i = 0; i < STEP_COUNT; i++) {
+      const leadSlot = this.leadSlots[i];
+      const arpSlot = this.arpSlots[i];
+      if (!leadSlot.active || !arpSlot.active) continue;
+      const px = padX + (i / (STEP_COUNT - 1)) * spanX;
+      ctx.beginPath();
+      ctx.moveTo(px, leadSlot.yCurrent * h);
+      ctx.lineTo(px, arpSlot.yCurrent * h);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 8. Ch 6 Lead: Clean straight 16-step polygraph trace & solid circular pins
+    if (activeLead.length > 0) {
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      if (activeLead.length > 1) {
+        ctx.strokeStyle = palette.ink;
+        ctx.lineWidth = 2.1 * this.strokeScale;
+        ctx.globalAlpha = 0.86;
         ctx.beginPath();
-        ctx.moveTo(px, py);
-        ctx.lineTo(px, h * 0.72);
+        for (let i = 0; i < activeLead.length; i++) {
+          const slot = activeLead[i];
+          const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+          const py = slot.yCurrent * h;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
         ctx.stroke();
+      }
 
-        // Node pin
-        const pinR = minDim * (0.006 + fresh * 0.007);
+      for (const slot of activeLead) {
+        const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+        const py = slot.yCurrent * h;
+        const fresh = Math.max(0, 1 - slot.age * 0.45);
+        const accent = palette.accents[slot.colorIdx % palette.accents.length];
+        const pinR = minDim * (0.0055 + fresh * 0.0065);
+        ctx.globalAlpha = 0.94;
         ctx.fillStyle = fresh > 0.2 ? accent : palette.ink;
         ctx.beginPath();
         ctx.arc(px, py, pinR, 0, Math.PI * 2);
@@ -778,72 +877,45 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.restore();
     }
 
-    // 9. Ch 7 Arp: Companion polygraph pitch trace with dashed ink polyline, upward stems & tie-lines
-    if (this.arpNodes.length > 1) {
-      const sortedArp = [...this.arpNodes].sort((a, b) => a.xNorm - b.xNorm);
-      const sortedLead = [...this.leadNodes].sort((a, b) => a.xNorm - b.xNorm);
-
+    // 9. Ch 7 Arp: Companion straight dashed 16-step polygraph trace & clean paper-cored ringed pins
+    if (activeArp.length > 0) {
       ctx.save();
-
-      // Subtle harmonic tie-lines linking Arp nodes to nearest Lead nodes
-      if (sortedLead.length > 0) {
-        ctx.strokeStyle = palette.guide;
-        ctx.lineWidth = 1.0 * this.strokeScale;
-        ctx.setLineDash([3 * this.strokeScale, 4 * this.strokeScale]);
-        for (const node of sortedArp) {
-          let nearest = sortedLead[0];
-          let bestDist = Math.abs(nearest.xNorm - node.xNorm);
-          for (let k = 1; k < sortedLead.length; k++) {
-            const d = Math.abs(sortedLead[k].xNorm - node.xNorm);
-            if (d < bestDist) {
-              bestDist = d;
-              nearest = sortedLead[k];
-            }
-          }
-          if (bestDist < 0.085) {
-            ctx.beginPath();
-            ctx.moveTo(node.xNorm * w, node.yCurrent * h);
-            ctx.lineTo(nearest.xNorm * w, nearest.yCurrent * h);
-            ctx.stroke();
-          }
-        }
-      }
-
-      // Dashed companion polygraph trace
-      const lastArpColor = sortedArp[sortedArp.length - 1]?.colorIdx ?? 1;
-      ctx.strokeStyle = palette.accents[(lastArpColor + 1) % palette.accents.length];
-      ctx.lineWidth = 1.75 * this.strokeScale;
-      ctx.globalAlpha = 0.85;
-      ctx.setLineDash([7 * this.strokeScale, 4 * this.strokeScale]);
-      ctx.beginPath();
-      for (let i = 0; i < sortedArp.length; i++) {
-        const px = sortedArp[i].xNorm * w;
-        const py = sortedArp[i].yCurrent * h;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Upward datum stems & ringed node pins (mirrored against Lead's downward stems)
-      for (const node of sortedArp) {
-        const px = node.xNorm * w;
-        const py = node.yCurrent * h;
-        const fresh = Math.max(0, 1 - node.age * 0.45);
-        const accent = palette.accents[(node.colorIdx + 1) % palette.accents.length];
-
-        ctx.strokeStyle = palette.guide;
-        ctx.lineWidth = 1.05 * this.strokeScale;
-        ctx.globalAlpha = 0.72;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      if (activeArp.length > 1) {
+        const lastArpColor = activeArp[activeArp.length - 1]?.colorIdx ?? 1;
+        ctx.strokeStyle = palette.accents[(lastArpColor + 1) % palette.accents.length];
+        ctx.lineWidth = 1.8 * this.strokeScale;
+        ctx.globalAlpha = 0.85;
+        ctx.setLineDash([8 * this.strokeScale, 5 * this.strokeScale]);
         ctx.beginPath();
-        ctx.moveTo(px, py);
-        ctx.lineTo(px, h * 0.16);
+        for (let i = 0; i < activeArp.length; i++) {
+          const slot = activeArp[i];
+          const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+          const py = slot.yCurrent * h;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
         ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
-        const pinR = minDim * (0.0065 + fresh * 0.0075);
-        ctx.globalAlpha = 0.92;
+      for (const slot of activeArp) {
+        const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+        const py = slot.yCurrent * h;
+        const fresh = Math.max(0, 1 - slot.age * 0.45);
+        const accent = palette.accents[(slot.colorIdx + 1) % palette.accents.length];
+        const pinR = minDim * (0.006 + fresh * 0.0065);
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = palette.paper;
+        ctx.beginPath();
+        ctx.arc(px, py, pinR, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = 0.94;
         ctx.strokeStyle = fresh > 0.15 ? accent : palette.ink;
-        ctx.lineWidth = 2.0 * this.strokeScale;
+        ctx.lineWidth = 1.9 * this.strokeScale;
         ctx.beginPath();
         ctx.arc(px, py, pinR, 0, Math.PI * 2);
         ctx.stroke();
@@ -851,7 +923,7 @@ export class KiraPolygraphScene implements VisualizerScene {
         if (fresh > 0.25) {
           ctx.fillStyle = accent;
           ctx.beginPath();
-          ctx.arc(px, py, pinR * 0.42, 0, Math.PI * 2);
+          ctx.arc(px, py, pinR * 0.4, 0, Math.PI * 2);
           ctx.fill();
         }
       }

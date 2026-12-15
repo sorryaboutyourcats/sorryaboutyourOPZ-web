@@ -277,6 +277,15 @@ export class OpzMidiBus {
     });
   }
 
+  triggerClock(type: MidiClockEvent['type'], bpm = this.smoothedBpm): void {
+    this.smoothedBpm = bpm;
+    this.emitClock({
+      type,
+      bpm,
+      timestamp: performance.now(),
+    });
+  }
+
   releaseAllVirtualNotes(sourceFilter?: MidiEventSource): void {
     const toRelease = Array.from(this.activeVirtualNotes.entries());
     for (const [key, item] of toRelease) {

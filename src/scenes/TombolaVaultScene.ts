@@ -34,8 +34,8 @@ interface SparkItem {
 
 export class TombolaVaultScene implements VisualizerScene {
   readonly id = 'tombolavault' as const;
-  readonly keyBinding = '6';
-  readonly name = 'Tombola Vault';
+  readonly keyBinding = '5';
+  readonly name = 'Tombola';
   readonly description =
     'Physics-driven marble tombola drum inside a Lidelsen-style OP-Z projection chamber (VR/AR ready)';
   readonly supportsNativeXr = true;

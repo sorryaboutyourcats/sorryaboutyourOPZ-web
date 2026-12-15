@@ -19,13 +19,13 @@ Open `http://localhost:5173` in Brave/Chrome.
 
 | Key | Mode | Notes |
 | --- | --- | --- |
-| `1` | **Mario & The Gang** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
-| `2` | **sorryaboutyourwebcam** | Port of `Assets/webcam.unity` (`getUserMedia` camera feed + reactive test pattern) |
-| `3` | **3D Stage (OP-Z Walls)** | Extensible 8-row spring-reactive 3D pillar stage (Native VR & AR passthrough) |
-| `4` | **Kira Polygraph** | Processing-inspired paper-and-ink generative geometry (Ch 6 Lead + Ch 7 Arp dual-trace polygraph) |
-| `5` | **Catnip Brigade** | Low-poly cats marching in formation pushing mowers through catnip beds (EyeToys homage, Native VR & AR) |
-| `6` | **Tombola Vault** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber (Native VR & AR) |
-| `7` | **Bardo Crossing** | Psychedelic 360° afterlife crossing light tunnel & fractal iris portal (Native VR & AR) |
+| `1` | **Mario & Friend** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
+| `2` | **Mow Meow** | Low-poly cats pushing wide mowers through Chord-warped catnip beds beneath a dreamy Arp aurora sky (Native VR & AR) |
+| `3` | **Tunnel** | Seamless 360° Panoramical-inspired crossing tunnel, Perc shards, Sample monoliths, Arp outer rails & 3D Lead ribbons (Native VR & AR) |
+| `4` | **Kirapoly** | Processing-inspired paper-and-ink 16-step MIDI-clock-synced polygraph (homage to I Am Robot and Proud) |
+| `5` | **Tombola** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber (Native VR & AR) |
+| `6` | **Lines** | Extensible 8-row spring-reactive 3D pillar stage (Native VR & AR passthrough) |
+| `7` | **Webcam** | Port of `Assets/webcam.unity` (`getUserMedia` camera feed + reactive test pattern) |
 
 ### Other Shortcuts
 - `Q W E R T Y U I` — Trigger OP-Z Track Channels **1–8**
