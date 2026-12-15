@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>sorryaboutyourOPZ — Web MIDI &amp; WebXR Visualizer</title>
+    <meta
+      name="description"
+      content="Browser conversion of sorryaboutyourOPZ: Teenage Engineering OP-Z MIDI visualizer with Three.js, Web MIDI API, 14 real-time post-processing shaders, and WebXR support."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="stage-canvas" aria-label="OP-Z Visualizer Canvas"></canvas>
+      <div id="hud-root"></div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

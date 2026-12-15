@@ -1,0 +1,563 @@
+import type { FxState } from '../fx/FxState';
+import type { DemoSequencer } from '../midi/DemoSequencer';
+import type { OpzMidiBus } from '../midi/OpzMidiBus';
+import {
+  OPZ_PUNCH_IN_MAP,
+  OPZ_TRACK_MAP,
+  PUNCH_IN_BY_NOTE,
+  PUNCH_IN_CHANNEL,
+  TRACK_BY_CHANNEL,
+} from '../midi/opzMapping';
+import type { MidiAccessStatus, MidiDeviceInfo, MidiNoteEvent, PunchInBank } from '../midi/types';
+import type { VisualizerModeId } from '../scenes/VisualizerScene';
+import type { WebcamScene } from '../scenes/WebcamScene';
+import type { XrStageRig } from '../xr/XrStageRig';
+
+export interface ModeMeta {
+  id: VisualizerModeId;
+  key: string;
+  label: string;
+  title: string;
+}
+
+export interface HudCallbacks {
+  onSelectMode: (modeId: VisualizerModeId) => void;
+  onToggleFullscreen: () => void;
+}
+
+export class HudController {
+  private root: HTMLElement;
+  private midiBus: OpzMidiBus;
+  private fxState: FxState;
+  private demo: DemoSequencer;
+  private webcamScene: WebcamScene;
+  private xrRig: XrStageRig;
+  private modes: ModeMeta[];
+  private callbacks: HudCallbacks;
+
+  private activeModeId: VisualizerModeId = 'mario';
+  private activeBank: PunchInBank = 'drum';
+  private latchMode = false;
+  private collapsed = false;
+
+  private midiLedEl!: HTMLElement;
+  private pillModeEl!: HTMLElement;
+  private hudToggleBtn!: HTMLButtonElement;
+  private modeToastEl!: HTMLElement;
+  private deckEl!: HTMLElement;
+  private midiSelectEl!: HTMLSelectElement;
+  private demoBtn!: HTMLButtonElement;
+  private bpmSlider!: HTMLInputElement;
+  private bpmLabelEl!: HTMLElement;
+  private xrBtn!: HTMLButtonElement;
+  private webcamControlsEl!: HTMLElement;
+  private webcamStartBtn!: HTMLButtonElement;
+  private webcamMirrorBtn!: HTMLButtonElement;
+  private latchBtn!: HTMLButtonElement;
+  private drumBankBtn!: HTMLButtonElement;
+  private synthBankBtn!: HTMLButtonElement;
+  private fxGridEl!: HTMLElement;
+  private monitorEl!: HTMLElement;
+
+  private modeButtons = new Map<VisualizerModeId, HTMLButtonElement>();
+  private trackPadEls = new Map<number, HTMLButtonElement>();
+  private trackTimers = new Map<number, number>();
+  private fxPadEls = new Map<number, HTMLButtonElement>();
+  private toastTimer = 0;
+  private ledPulseTimer = 0;
+
+  constructor(
+    root: HTMLElement,
+    midiBus: OpzMidiBus,
+    fxState: FxState,
+    demo: DemoSequencer,
+    webcamScene: WebcamScene,
+    xrRig: XrStageRig,
+    modes: ModeMeta[],
+    callbacks: HudCallbacks,
+  ) {
+    this.root = root;
+    this.midiBus = midiBus;
+    this.fxState = fxState;
+    this.demo = demo;
+    this.webcamScene = webcamScene;
+    this.xrRig = xrRig;
+    this.modes = modes;
+    this.callbacks = callbacks;
+
+    this.renderDOM();
+    this.bindSubscriptions();
+  }
+
+  private renderDOM(): void {
+    this.root.innerHTML = '';
+
+    // 1. Top-left compact corner pill
+    const pill = document.createElement('div');
+    pill.className = 'hud-pill';
+    pill.innerHTML = `
+      <h1 class="hud-brand">
+        <span class="midi-led" id="hud-midi-led"></span>
+        <span>OP-Z</span>
+      </h1>
+      <span class="pill-sep"></span>
+      <span class="pill-mode-label" id="hud-pill-mode">1 · Mario</span>
+      <button type="button" class="pill-btn" id="hud-toggle-btn" title="Toggle HUD (Tab)">Hide HUD [Tab]</button>
+    `;
+    this.root.appendChild(pill);
+    this.midiLedEl = pill.querySelector('#hud-midi-led')!;
+    this.pillModeEl = pill.querySelector('#hud-pill-mode')!;
+    this.hudToggleBtn = pill.querySelector('#hud-toggle-btn')!;
+    this.hudToggleBtn.addEventListener('click', () => this.toggleCollapsed());
+
+    // 2. Top-right mode toast
+    this.modeToastEl = document.createElement('div');
+    this.modeToastEl.className = 'mode-toast';
+    this.root.appendChild(this.modeToastEl);
+
+    // 3. Bottom OP-Z Deck
+    this.deckEl = document.createElement('section');
+    this.deckEl.className = 'opz-deck';
+    this.deckEl.setAttribute('aria-label', 'OP-Z Visualizer Controls');
+
+    // Toolbar
+    const toolbar = document.createElement('div');
+    toolbar.className = 'deck-toolbar';
+
+    const leftGroup = document.createElement('div');
+    leftGroup.className = 'toolbar-group';
+
+    this.midiSelectEl = document.createElement('select');
+    this.midiSelectEl.className = 'deck-select';
+    this.midiSelectEl.id = 'midi-input-select';
+    this.midiSelectEl.setAttribute('aria-label', 'MIDI Input Device');
+    this.midiSelectEl.addEventListener('change', () => {
+      this.midiBus.selectInput(this.midiSelectEl.value);
+    });
+    leftGroup.appendChild(this.midiSelectEl);
+
+    for (const m of this.modes) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `deck-btn${m.id === this.activeModeId ? ' active' : ''}`;
+      btn.id = `mode-btn-${m.id}`;
+      btn.innerHTML = `<span class="key-badge">${m.key}</span><span>${m.label}</span>`;
+      btn.addEventListener('click', () => this.callbacks.onSelectMode(m.id));
+      leftGroup.appendChild(btn);
+      this.modeButtons.set(m.id, btn);
+    }
+
+    // Webcam contextual controls
+    this.webcamControlsEl = document.createElement('div');
+    this.webcamControlsEl.className = 'toolbar-group hidden';
+
+    this.webcamStartBtn = document.createElement('button');
+    this.webcamStartBtn.type = 'button';
+    this.webcamStartBtn.className = 'deck-btn accent-mint';
+    this.webcamStartBtn.id = 'webcam-toggle-btn';
+    this.webcamStartBtn.textContent = 'Enable Camera';
+    this.webcamStartBtn.addEventListener('click', () => {
+      const st = this.webcamScene.getStatus().status;
+      if (st === 'active') this.webcamScene.stopWebcam();
+      else void this.webcamScene.startWebcam();
+    });
+
+    this.webcamMirrorBtn = document.createElement('button');
+    this.webcamMirrorBtn.type = 'button';
+    this.webcamMirrorBtn.className = 'deck-btn active';
+    this.webcamMirrorBtn.id = 'webcam-mirror-btn';
+    this.webcamMirrorBtn.textContent = 'Mirror';
+    this.webcamMirrorBtn.addEventListener('click', () => {
+      this.webcamScene.setMirrored(!this.webcamScene.getStatus().mirrored);
+    });
+
+    this.webcamControlsEl.appendChild(this.webcamStartBtn);
+    this.webcamControlsEl.appendChild(this.webcamMirrorBtn);
+    leftGroup.appendChild(this.webcamControlsEl);
+
+    const rightGroup = document.createElement('div');
+    rightGroup.className = 'toolbar-group';
+
+    this.demoBtn = document.createElement('button');
+    this.demoBtn.type = 'button';
+    this.demoBtn.className = 'deck-btn accent-coral';
+    this.demoBtn.id = 'demo-toggle-btn';
+    this.demoBtn.innerHTML = `<span class="key-badge">Space</span><span>Demo Groove</span>`;
+    this.demoBtn.addEventListener('click', () => this.demo.toggle());
+    rightGroup.appendChild(this.demoBtn);
+
+    const bpmWrap = document.createElement('label');
+    bpmWrap.className = 'bpm-control';
+    bpmWrap.innerHTML = `<span id="bpm-val">124 BPM</span>`;
+    this.bpmLabelEl = bpmWrap.querySelector('#bpm-val')!;
+    this.bpmSlider = document.createElement('input');
+    this.bpmSlider.type = 'range';
+    this.bpmSlider.min = '80';
+    this.bpmSlider.max = '160';
+    this.bpmSlider.value = String(this.demo.getBpm());
+    this.bpmSlider.className = 'bpm-slider';
+    this.bpmSlider.id = 'demo-bpm-slider';
+    this.bpmSlider.addEventListener('input', () => {
+      const v = Number(this.bpmSlider.value);
+      this.demo.setBpm(v);
+      this.bpmLabelEl.textContent = `${v} BPM`;
+    });
+    bpmWrap.appendChild(this.bpmSlider);
+    rightGroup.appendChild(bpmWrap);
+
+    const fsBtn = document.createElement('button');
+    fsBtn.type = 'button';
+    fsBtn.className = 'deck-btn';
+    fsBtn.id = 'fullscreen-btn';
+    fsBtn.textContent = 'Fullscreen';
+    fsBtn.addEventListener('click', () => this.callbacks.onToggleFullscreen());
+    rightGroup.appendChild(fsBtn);
+
+    this.xrBtn = document.createElement('button');
+    this.xrBtn.type = 'button';
+    this.xrBtn.className = 'deck-btn accent-mint';
+    this.xrBtn.id = 'webxr-btn';
+    this.xrBtn.textContent = 'WebXR N/A';
+    this.xrBtn.disabled = true;
+    this.xrBtn.addEventListener('click', () => void this.xrRig.toggleXR());
+    rightGroup.appendChild(this.xrBtn);
+
+    const panicBtn = document.createElement('button');
+    panicBtn.type = 'button';
+    panicBtn.className = 'deck-btn';
+    panicBtn.id = 'panic-fx-btn';
+    panicBtn.innerHTML = `<span class="key-badge">Esc</span><span>Clear FX</span>`;
+    panicBtn.addEventListener('click', () => {
+      this.fxState.resetAll();
+      this.midiBus.releaseAllVirtualNotes();
+    });
+    rightGroup.appendChild(panicBtn);
+
+    toolbar.appendChild(leftGroup);
+    toolbar.appendChild(rightGroup);
+    this.deckEl.appendChild(toolbar);
+
+    // Track Pads (Ch 1-8)
+    const trackHead = document.createElement('div');
+    trackHead.className = 'deck-section-head';
+    trackHead.innerHTML = `
+      <span class="section-label">OP-Z Track Channels (Ch 1–8 · Keys Q–I)</span>
+    `;
+    this.deckEl.appendChild(trackHead);
+
+    const trackGrid = document.createElement('div');
+    trackGrid.className = 'track-grid';
+    for (const track of OPZ_TRACK_MAP) {
+      const pad = document.createElement('button');
+      pad.type = 'button';
+      pad.className = 'track-pad';
+      pad.id = `track-pad-ch${track.channel}`;
+      pad.style.setProperty('--pad-accent', track.accentHex);
+      pad.innerHTML = `
+        <div class="track-pad-top">
+          <span class="track-ch">CH ${track.channel} · ${track.keyHint}</span>
+          <span class="track-dot"></span>
+        </div>
+        <span class="track-name">${track.name}</span>
+        <span class="track-chars">${track.characters.join(', ')}</span>
+      `;
+      pad.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        pad.setPointerCapture(e.pointerId);
+        this.midiBus.triggerNoteOn(track.channel, 60, 1, 'virtual');
+      });
+      const release = () => this.midiBus.triggerNoteOff(track.channel, 60, 'virtual');
+      pad.addEventListener('pointerup', release);
+      pad.addEventListener('pointercancel', release);
+
+      trackGrid.appendChild(pad);
+      this.trackPadEls.set(track.channel, pad);
+    }
+    this.deckEl.appendChild(trackGrid);
+
+    // Punch-In FX Bank Header & Grid (Ch 13, Notes 101-124)
+    const fxHead = document.createElement('div');
+    fxHead.className = 'deck-section-head';
+
+    const fxHeadLeft = document.createElement('div');
+    fxHeadLeft.className = 'toolbar-group';
+    const fxLabel = document.createElement('span');
+    fxLabel.className = 'section-label';
+    fxLabel.textContent = 'OP-Z Punch-In FX (Ch 13 · Notes 101–124 · Shift+Click or Latch to hold)';
+    fxHeadLeft.appendChild(fxLabel);
+
+    const fxHeadRight = document.createElement('div');
+    fxHeadRight.className = 'toolbar-group';
+
+    this.drumBankBtn = document.createElement('button');
+    this.drumBankBtn.type = 'button';
+    this.drumBankBtn.className = 'deck-btn accent-coral active';
+    this.drumBankBtn.id = 'bank-drum-btn';
+    this.drumBankBtn.textContent = 'Drum FX (101–112)';
+    this.drumBankBtn.addEventListener('click', () => this.setActiveBank('drum'));
+
+    this.synthBankBtn = document.createElement('button');
+    this.synthBankBtn.type = 'button';
+    this.synthBankBtn.className = 'deck-btn accent-amber';
+    this.synthBankBtn.id = 'bank-synth-btn';
+    this.synthBankBtn.textContent = 'Synth FX (113–124)';
+    this.synthBankBtn.addEventListener('click', () => this.setActiveBank('synth'));
+
+    const flipBankHint = document.createElement('button');
+    flipBankHint.type = 'button';
+    flipBankHint.className = 'deck-btn';
+    flipBankHint.id = 'bank-flip-btn';
+    flipBankHint.innerHTML = `<span class="key-badge">B</span><span>Switch Bank</span>`;
+    flipBankHint.addEventListener('click', () => this.toggleBank());
+
+    this.latchBtn = document.createElement('button');
+    this.latchBtn.type = 'button';
+    this.latchBtn.className = 'deck-btn accent-amber';
+    this.latchBtn.id = 'fx-latch-btn';
+    this.latchBtn.textContent = 'Latch: Off';
+    this.latchBtn.addEventListener('click', () => {
+      this.latchMode = !this.latchMode;
+      this.latchBtn.classList.toggle('active', this.latchMode);
+      this.latchBtn.textContent = this.latchMode ? 'Latch: On' : 'Latch: Off';
+    });
+
+    fxHeadRight.appendChild(this.drumBankBtn);
+    fxHeadRight.appendChild(this.synthBankBtn);
+    fxHeadRight.appendChild(flipBankHint);
+    fxHeadRight.appendChild(this.latchBtn);
+    fxHead.appendChild(fxHeadLeft);
+    fxHead.appendChild(fxHeadRight);
+    this.deckEl.appendChild(fxHead);
+
+    this.fxGridEl = document.createElement('div');
+    this.fxGridEl.className = 'fx-grid';
+    this.deckEl.appendChild(this.fxGridEl);
+    this.renderFxPads();
+
+    // Footer monitor
+    const footer = document.createElement('div');
+    footer.className = 'deck-footer';
+    footer.innerHTML = `
+      <span>Keys: 1–4 Modes · Q–I Tracks · A–Enter Punch-In FX · B Bank · Tab HUD · Esc Clear</span>
+      <span class="midi-monitor" id="midi-monitor">MIDI: Waiting for OP-Z or virtual trigger…</span>
+    `;
+    this.monitorEl = footer.querySelector('#midi-monitor')!;
+    this.deckEl.appendChild(footer);
+
+    this.root.appendChild(this.deckEl);
+  }
+
+  private renderFxPads(): void {
+    this.fxGridEl.innerHTML = '';
+    this.fxPadEls.clear();
+
+    const items = OPZ_PUNCH_IN_MAP.filter((item) => item.bank === this.activeBank);
+    for (const fx of items) {
+      const pad = document.createElement('button');
+      pad.type = 'button';
+      pad.className = `fx-pad${fx.bank === 'synth' ? ' synth-bank' : ''}`;
+      pad.id = `fx-pad-${fx.note}`;
+      pad.title = `${fx.fxLabel} (${fx.opzLabel}) · Ch 13 Note ${fx.note} · Key ${fx.keyHint}`;
+      pad.innerHTML = `
+        <div class="fx-pad-top">
+          <span class="fx-note">${fx.note}</span>
+          <span class="fx-note">${fx.keyHint}</span>
+        </div>
+        <span class="fx-name">${fx.fxLabel}</span>
+        <span class="fx-opz">${fx.opzLabel}</span>
+      `;
+
+      let usedLatch = false;
+      pad.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        usedLatch = this.latchMode || e.shiftKey;
+        if (usedLatch) {
+          if (this.fxState.isNoteActive(fx.note)) {
+            this.fxState.setNoteLatched(fx.note, false);
+            this.midiBus.triggerNoteOff(PUNCH_IN_CHANNEL, fx.note, 'virtual');
+          } else {
+            this.fxState.setNoteLatched(fx.note, true);
+            this.midiBus.triggerNoteOn(PUNCH_IN_CHANNEL, fx.note, 1, 'virtual');
+          }
+        } else {
+          pad.setPointerCapture(e.pointerId);
+          this.fxState.setNoteLatched(fx.note, false);
+          this.midiBus.triggerNoteOn(PUNCH_IN_CHANNEL, fx.note, 1, 'virtual');
+        }
+      });
+
+      const releaseMomentary = () => {
+        if (!usedLatch && !this.fxState.isNoteLatched(fx.note)) {
+          this.midiBus.triggerNoteOff(PUNCH_IN_CHANNEL, fx.note, 'virtual');
+        }
+      };
+      pad.addEventListener('pointerup', releaseMomentary);
+      pad.addEventListener('pointercancel', releaseMomentary);
+
+      this.fxGridEl.appendChild(pad);
+      this.fxPadEls.set(fx.note, pad);
+    }
+    this.syncFxPadHighlights();
+  }
+
+  private bindSubscriptions(): void {
+    this.midiBus.onDevicesChange((devices, selectedId, status) => {
+      this.updateMidiDevicesUI(devices, selectedId, status);
+    });
+
+    this.midiBus.onNote((ev) => this.handleMidiNoteForUI(ev));
+
+    this.fxState.onChange(() => this.syncFxPadHighlights());
+
+    this.demo.onChange((playing) => {
+      this.demoBtn.classList.toggle('active', playing);
+      this.demoBtn.innerHTML = playing
+        ? `<span class="key-badge">Space</span><span>Stop Demo</span>`
+        : `<span class="key-badge">Space</span><span>Demo Groove</span>`;
+    });
+
+    this.webcamScene.onStatusChange(() => {
+      const st = this.webcamScene.getStatus();
+      if (st.status === 'active') {
+        this.webcamStartBtn.classList.add('active');
+        this.webcamStartBtn.textContent = 'Stop Camera';
+      } else if (st.status === 'starting') {
+        this.webcamStartBtn.textContent = 'Starting…';
+      } else {
+        this.webcamStartBtn.classList.remove('active');
+        this.webcamStartBtn.textContent =
+          st.status === 'denied' ? 'Retry Camera' : 'Enable Camera';
+      }
+      this.webcamMirrorBtn.classList.toggle('active', st.mirrored);
+    });
+
+    this.xrRig.onChange((supported, presenting) => {
+      this.xrBtn.disabled = !supported;
+      this.xrBtn.classList.toggle('active', presenting);
+      if (!supported) {
+        this.xrBtn.textContent = 'WebXR N/A';
+        this.xrBtn.title = 'WebXR immersive-vr requires a VR headset/emulator browser';
+      } else {
+        this.xrBtn.textContent = presenting ? 'Exit VR' : 'Enter VR';
+        this.xrBtn.title = 'Launch WebXR stereo stage';
+      }
+    });
+  }
+
+  private updateMidiDevicesUI(
+    devices: MidiDeviceInfo[],
+    selectedId: string,
+    status: MidiAccessStatus,
+  ): void {
+    this.midiSelectEl.innerHTML = '';
+
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    if (status === 'unsupported') {
+      allOpt.textContent = 'Web MIDI Unsupported (Virtual/Demo OK)';
+    } else if (status === 'denied') {
+      allOpt.textContent = 'Web MIDI Permission Denied';
+    } else if (devices.length === 0) {
+      allOpt.textContent = 'No MIDI Devices (Waiting for OP-Z)';
+    } else {
+      allOpt.textContent = `All MIDI Inputs (${devices.length})`;
+    }
+    this.midiSelectEl.appendChild(allOpt);
+
+    let hasOpz = false;
+    for (const dev of devices) {
+      if (dev.isOpz) hasOpz = true;
+      const opt = document.createElement('option');
+      opt.value = dev.id;
+      opt.textContent = dev.isOpz ? `★ ${dev.name} (OP-Z)` : dev.name;
+      this.midiSelectEl.appendChild(opt);
+    }
+
+    this.midiSelectEl.value = selectedId;
+
+    this.midiLedEl.classList.toggle('connected', devices.length > 0);
+    this.midiLedEl.classList.toggle('opz', hasOpz);
+  }
+
+  private handleMidiNoteForUI(ev: MidiNoteEvent): void {
+    if (ev.type === 'noteon') {
+      this.midiLedEl.classList.add('pulse');
+      window.clearTimeout(this.ledPulseTimer);
+      this.ledPulseTimer = window.setTimeout(() => {
+        this.midiLedEl.classList.remove('pulse');
+      }, 90);
+
+      if (ev.channel >= 1 && ev.channel <= 8) {
+        const pad = this.trackPadEls.get(ev.channel);
+        if (pad) {
+          pad.classList.add('triggered');
+          window.clearTimeout(this.trackTimers.get(ev.channel));
+          const timer = window.setTimeout(() => {
+            pad.classList.remove('triggered');
+          }, 140);
+          this.trackTimers.set(ev.channel, timer);
+        }
+      }
+    }
+
+    // Monitor readout
+    if (ev.channel === PUNCH_IN_CHANNEL) {
+      const fx = PUNCH_IN_BY_NOTE.get(ev.note);
+      const fxDesc = fx ? `${fx.opzLabel} → ${fx.fxLabel}` : `Note ${ev.note}`;
+      this.monitorEl.textContent = `MIDI [${ev.source.toUpperCase()}]: CH 13 · ${ev.note} (${fxDesc}) · ${ev.type === 'noteon' ? 'ON' : 'OFF'}`;
+    } else {
+      const tr = TRACK_BY_CHANNEL.get(ev.channel);
+      const label = tr ? `${tr.name} (${tr.characters.join('/')})` : `Note ${ev.note}`;
+      this.monitorEl.textContent = `MIDI [${ev.source.toUpperCase()}]: CH ${ev.channel} · ${label} · ${ev.type === 'noteon' ? 'ON' : 'OFF'}`;
+    }
+  }
+
+  private syncFxPadHighlights(): void {
+    for (const [note, pad] of this.fxPadEls.entries()) {
+      pad.classList.toggle('active', this.fxState.isNoteActive(note));
+    }
+  }
+
+  setActiveMode(modeId: VisualizerModeId, showToast = true): void {
+    this.activeModeId = modeId;
+    for (const [id, btn] of this.modeButtons.entries()) {
+      btn.classList.toggle('active', id === modeId);
+    }
+    this.webcamControlsEl.classList.toggle('hidden', modeId !== 'webcam');
+
+    const meta = this.modes.find((m) => m.id === modeId);
+    if (meta) {
+      this.pillModeEl.textContent = `${meta.key} · ${meta.label}`;
+      if (showToast) {
+        this.modeToastEl.textContent = `${meta.key} · ${meta.title}`;
+        this.modeToastEl.classList.add('visible');
+        window.clearTimeout(this.toastTimer);
+        this.toastTimer = window.setTimeout(() => {
+          this.modeToastEl.classList.remove('visible');
+        }, 1600);
+      }
+    }
+  }
+
+  getActiveBank(): PunchInBank {
+    return this.activeBank;
+  }
+
+  setActiveBank(bank: PunchInBank): void {
+    if (this.activeBank === bank) return;
+    this.activeBank = bank;
+    this.drumBankBtn.classList.toggle('active', bank === 'drum');
+    this.synthBankBtn.classList.toggle('active', bank === 'synth');
+    this.renderFxPads();
+  }
+
+  toggleBank(): void {
+    this.setActiveBank(this.activeBank === 'drum' ? 'synth' : 'drum');
+  }
+
+  toggleCollapsed(): void {
+    this.collapsed = !this.collapsed;
+    this.deckEl.classList.toggle('collapsed', this.collapsed);
+    this.hudToggleBtn.textContent = this.collapsed ? 'Show HUD [Tab]' : 'Hide HUD [Tab]';
+  }
+}
