@@ -46,17 +46,6 @@ const PALETTES: readonly RisoPalette[] = [
   },
 ];
 
-interface ConcentricRing {
-  radius: number;
-  maxRadius: number;
-  speed: number;
-  lineWidth: number;
-  colorIdx: number;
-  dashed: boolean;
-  life: number;
-  maxLife: number;
-}
-
 interface ZigZagSweep {
   x: number;
   y: number;
@@ -111,7 +100,6 @@ interface StepNode {
 const MATRIX_COLS = 16;
 const MATRIX_ROWS = 9;
 const STEP_COUNT = 16;
-const MAX_RINGS = 28;
 const MAX_ZIGZAGS = 20;
 const MAX_STAMPS = 22;
 const MAX_BLOOMS = 18;
@@ -143,8 +131,10 @@ export class KiraPolygraphScene implements VisualizerScene {
 
   // Dynamic generative state
   private gridPulse = 0;
-  private kickRingDuck = 0;
-  private kickRingDuckSmoothed = 0;
+  private kickEnergy = 0;
+  private kickDisp = 0;
+  private kickVel = 0;
+  private kickColorIdx = 0;
   private compassAngle = 0;
   private compassTarget = 0;
   private compassVel = 0;
@@ -157,7 +147,6 @@ export class KiraPolygraphScene implements VisualizerScene {
   private matrixEnergy = new Float32Array(MATRIX_COLS * MATRIX_ROWS);
   private matrixColor = new Uint8Array(MATRIX_COLS * MATRIX_ROWS);
 
-  private rings: ConcentricRing[] = [];
   private zigzags: ZigZagSweep[] = [];
   private stamps: BauhausStamp[] = [];
   private blooms: ChordBloom[] = [];
@@ -290,27 +279,15 @@ export class KiraPolygraphScene implements VisualizerScene {
 
     switch (event.channel) {
       case 1: {
-        // Kick: expanding concentric target rings ("Circles") + subtle grid pulse
-        this.gridPulse = Math.min(1.4, this.gridPulse + 0.65 * vel);
-        const count = vel > 0.75 ? 2 : 1;
-        for (let i = 0; i < count; i++) {
-          if (this.rings.length >= MAX_RINGS) this.rings.shift();
-          this.rings.push({
-            radius: minDim * (0.04 + i * 0.03),
-            maxRadius: minDim * (0.42 + vel * 0.34),
-            speed: minDim * (0.28 + vel * 0.24 - i * 0.06),
-            lineWidth: (2.2 + vel * 5.2 - i * 1.4) * this.strokeScale,
-            colorIdx: i === 0 ? 0 : (event.note + i) % 5,
-            dashed: i === 1 || event.note % 3 === 0,
-            life: 0,
-            maxLife: 1.35 + vel * 0.5,
-          });
-        }
+        // Kick: crisp spring-loaded outer architectural registration pulse & grid breath
+        this.gridPulse = Math.min(1.3, this.gridPulse + 0.7 * vel);
+        this.kickEnergy = Math.min(1.2, Math.max(this.kickEnergy, 0.55) + 0.72 * vel);
+        this.kickVel += 10.5 + vel * 9.5;
+        this.kickColorIdx = event.note % 2 === 0 ? 0 : event.note % 5;
         break;
       }
       case 2: {
         // Snare: diagonal zig-zag / crosshatch bars ("Kira Kira Zig Zag") + 45-deg compass snap
-        this.kickRingDuck = Math.min(1, Math.max(this.kickRingDuck, 0.8 + vel * 0.2));
         const dir = event.note % 2 === 0 ? 1 : -1;
         this.compassTarget += dir * (Math.PI / 4);
         for (let i = 0; i < 2; i++) {
@@ -335,7 +312,6 @@ export class KiraPolygraphScene implements VisualizerScene {
       }
       case 3: {
         // Perc: ignite cells on the 16x9 Tenori-On dot matrix
-        this.kickRingDuck = Math.min(1, Math.max(this.kickRingDuck, 0.8 + vel * 0.2));
         const cellA = (event.note * 7) % (MATRIX_COLS * MATRIX_ROWS);
         const cellB = (cellA + 23) % (MATRIX_COLS * MATRIX_ROWS);
         this.matrixEnergy[cellA] = Math.min(1.4, this.matrixEnergy[cellA] + 0.8 + vel * 0.5);
@@ -348,7 +324,6 @@ export class KiraPolygraphScene implements VisualizerScene {
       }
       case 4: {
         // Sample: rotating Bauhaus split semi-circles & pie wedges gliding along lanes
-        this.kickRingDuck = Math.min(1, Math.max(this.kickRingDuck, 0.8 + vel * 0.2));
         if (this.stamps.length >= MAX_STAMPS) this.stamps.shift();
         const fromLeft = event.note % 2 === 0;
         const lane = 0.22 + ((event.note % 5) / 4) * 0.52;
@@ -662,6 +637,10 @@ export class KiraPolygraphScene implements VisualizerScene {
 
       // Update damped springs & timers
       this.gridPulse = Math.max(0, this.gridPulse - safeDt * 3.2);
+      this.kickEnergy = Math.max(0, this.kickEnergy - safeDt * 3.4);
+      const kickForce = -240 * this.kickDisp - 22 * this.kickVel;
+      this.kickVel += kickForce * safeDt;
+      this.kickDisp = Math.max(-0.35, Math.min(1.4, this.kickDisp + this.kickVel * safeDt));
 
       const compassForce = 180 * (this.compassTarget - this.compassAngle) - 18 * this.compassVel;
       this.compassVel += compassForce * safeDt;
@@ -675,15 +654,6 @@ export class KiraPolygraphScene implements VisualizerScene {
       for (let i = 0; i < this.matrixEnergy.length; i++) {
         if (this.matrixEnergy[i] > 0) {
           this.matrixEnergy[i] = Math.max(0, this.matrixEnergy[i] - safeDt * 1.85);
-        }
-      }
-
-      for (let i = this.rings.length - 1; i >= 0; i--) {
-        const r = this.rings[i];
-        r.life += safeDt;
-        r.radius += r.speed * safeDt;
-        if (r.life >= r.maxLife || r.radius > r.maxRadius) {
-          this.rings.splice(i, 1);
         }
       }
 
@@ -702,26 +672,6 @@ export class KiraPolygraphScene implements VisualizerScene {
         s.angle += s.spin * safeDt;
         if (s.life >= s.maxLife) this.stamps.splice(i, 1);
       }
-
-      this.kickRingDuck = Math.max(0, this.kickRingDuck - safeDt * 1.5);
-      let otherDrumPresence = 0;
-      for (const z of this.zigzags) {
-        otherDrumPresence = Math.max(otherDrumPresence, 1 - z.life / z.maxLife);
-      }
-      for (let i = 0; i < this.matrixEnergy.length; i++) {
-        const e = this.matrixEnergy[i];
-        if (e > 0) {
-          otherDrumPresence = Math.max(otherDrumPresence, Math.min(1, e));
-        }
-      }
-      for (const s of this.stamps) {
-        const a = Math.sin(Math.min(1, s.life / s.maxLife) * Math.PI);
-        otherDrumPresence = Math.max(otherDrumPresence, a);
-      }
-      const targetDuck = Math.min(1, Math.max(this.kickRingDuck, otherDrumPresence * 0.9));
-      const duckRate = targetDuck > this.kickRingDuckSmoothed ? 24 : 4.5;
-      this.kickRingDuckSmoothed +=
-        (targetDuck - this.kickRingDuckSmoothed) * Math.min(1, safeDt * duckRate);
 
       for (let i = this.blooms.length - 1; i >= 0; i--) {
         const b = this.blooms[i];
@@ -856,19 +806,25 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
     ctx.restore();
 
-    // 3. Delicate central architectural compass guide (rotates & snaps on Snare)
+    // 3. Delicate central architectural compass guide (rotates & snaps on Snare, gently breathes on Kick)
+    const kickAccent = palette.accents[this.kickColorIdx % palette.accents.length];
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(this.compassAngle);
     ctx.strokeStyle = palette.guide;
     ctx.lineWidth = 1.2 * this.strokeScale;
-    const compassR = minDim * 0.28;
+    const compassR = minDim * (0.28 + Math.max(-0.08, this.kickDisp) * 0.024);
     ctx.beginPath();
     ctx.arc(0, 0, compassR, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(0, 0, compassR * 0.54, 0.25, Math.PI * 1.65);
     ctx.stroke();
+    if (this.kickEnergy > 0.05) {
+      ctx.strokeStyle = kickAccent;
+      ctx.globalAlpha = 0.28 + this.kickEnergy * 0.55;
+      ctx.lineWidth = (1.2 + this.kickEnergy * 1.1) * this.strokeScale;
+    }
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
       ctx.beginPath();
@@ -910,23 +866,96 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.restore();
     }
 
-    // 5. Ch 1 Kick: Concentric target rings ("Circles") — ducked softly during Snare/Perc/Sample for visual clarity
-    const kickAlphaScale = 1 - this.kickRingDuckSmoothed * 0.78;
-    const kickWidthScale = 1 - this.kickRingDuckSmoothed * 0.28;
-    for (const r of this.rings) {
-      const fade = Math.max(0, 1 - r.life / r.maxLife);
-      ctx.save();
-      ctx.strokeStyle = palette.accents[r.colorIdx % palette.accents.length];
-      ctx.lineWidth = Math.max(0.65, r.lineWidth * fade * kickWidthScale);
-      ctx.globalAlpha = fade * 0.92 * kickAlphaScale;
-      if (r.dashed) {
-        ctx.setLineDash([minDim * 0.015, minDim * 0.012]);
-      }
+    // 5. Ch 1 Kick: Clean architectural outer registration frame & corner brackets (keeps center clear)
+    const fx0 = padX * 0.46;
+    const fy0 = padY * 0.46;
+    const kOff = Math.max(-0.2, this.kickDisp) * minDim * 0.015;
+    const x0 = fx0 - kOff;
+    const y0 = fy0 - kOff;
+    const x1 = w - fx0 + kOff;
+    const y1 = h - fy0 + kOff;
+    const arm = minDim * (0.034 + this.kickEnergy * 0.016);
+    const tickLen = minDim * (0.01 + this.kickEnergy * 0.02);
+
+    ctx.save();
+    // Faint persistent guide brackets + cardinal ticks
+    ctx.strokeStyle = palette.guide;
+    ctx.globalAlpha = 0.32;
+    ctx.lineWidth = 1.1 * this.strokeScale;
+    ctx.beginPath();
+    // Corners
+    ctx.moveTo(x0, y0 + arm);
+    ctx.lineTo(x0, y0);
+    ctx.lineTo(x0 + arm, y0);
+    ctx.moveTo(x1 - arm, y0);
+    ctx.lineTo(x1, y0);
+    ctx.lineTo(x1, y0 + arm);
+    ctx.moveTo(x0, y1 - arm);
+    ctx.lineTo(x0, y1);
+    ctx.lineTo(x0 + arm, y1);
+    ctx.moveTo(x1 - arm, y1);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x1, y1 - arm);
+    // Cardinal midpoint ticks
+    ctx.moveTo(cx, y0);
+    ctx.lineTo(cx, y0 + tickLen);
+    ctx.moveTo(cx, y1);
+    ctx.lineTo(cx, y1 - tickLen);
+    ctx.moveTo(x0, cy);
+    ctx.lineTo(x0 + tickLen, cy);
+    ctx.moveTo(x1, cy);
+    ctx.lineTo(x1 - tickLen, cy);
+    ctx.stroke();
+
+    if (this.kickEnergy > 0.02) {
+      // Hairline outer frame on Kick
+      ctx.strokeStyle = kickAccent;
+      ctx.globalAlpha = Math.min(0.42, this.kickEnergy * 0.38);
+      ctx.lineWidth = (1.0 + this.kickEnergy * 0.7) * this.strokeScale;
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+
+      // Bold accented corner brackets + cardinal ticks on Kick
+      ctx.globalAlpha = Math.min(0.92, 0.25 + this.kickEnergy * 0.68);
+      ctx.lineWidth = (1.6 + this.kickEnergy * 1.4) * this.strokeScale;
       ctx.beginPath();
-      ctx.arc(cx, cy, r.radius, 0, Math.PI * 2);
+      ctx.moveTo(x0, y0 + arm);
+      ctx.lineTo(x0, y0);
+      ctx.lineTo(x0 + arm, y0);
+      ctx.moveTo(x1 - arm, y0);
+      ctx.lineTo(x1, y0);
+      ctx.lineTo(x1, y0 + arm);
+      ctx.moveTo(x0, y1 - arm);
+      ctx.lineTo(x0, y1);
+      ctx.lineTo(x0 + arm, y1);
+      ctx.moveTo(x1 - arm, y1);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y1 - arm);
+      ctx.moveTo(cx, y0);
+      ctx.lineTo(cx, y0 + tickLen);
+      ctx.moveTo(cx, y1);
+      ctx.lineTo(cx, y1 - tickLen);
+      ctx.moveTo(x0, cy);
+      ctx.lineTo(x0 + tickLen, cy);
+      ctx.moveTo(x1, cy);
+      ctx.lineTo(x1 - tickLen, cy);
       ctx.stroke();
-      ctx.restore();
     }
+
+    if (this.kickEnergy > 0.04) {
+      const sq = minDim * (0.0032 + this.kickEnergy * 0.0028);
+      const inset = minDim * 0.011;
+      ctx.fillStyle = kickAccent;
+      ctx.globalAlpha = Math.min(0.9, 0.25 + this.kickEnergy * 0.65);
+      for (const [sx, sy] of [
+        [x0 + inset, y0 + inset],
+        [x1 - inset, y0 + inset],
+        [x0 + inset, y1 - inset],
+        [x1 - inset, y1 - inset],
+      ]) {
+        ctx.fillRect(sx - sq * 0.5, sy - sq * 0.5, sq, sq);
+      }
+    }
+    ctx.restore();
 
     // 6. Ch 2 Snare: Crisp diagonal zig-zag architectural bars ("Kira Kira Zig Zag")
     for (const z of this.zigzags) {

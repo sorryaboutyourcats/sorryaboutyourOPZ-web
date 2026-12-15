@@ -89,25 +89,25 @@ const LEAD_LINES_FRAG = /* glsl */ `
   uniform float uSideBoost;
 
   vec3 neonHue(float h) {
-    return 0.54 + 0.44 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67)));
+    return 0.48 + 0.36 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67)));
   }
 
   void main() {
     float d = (uSide < 0.0) ? (1.0 - vUv.x) : vUv.x;
-    float xDist = d * 12.2;
-    float zCoord = vUv.y * 32.0 + uScroll;
+    float xDist = d * 16.8;
+    float zCoord = vUv.y * 48.0 + uScroll;
 
-    float mask = smoothstep(0.0, 0.04, d)
-               * (1.0 - smoothstep(0.68, 1.0, d))
-               * smoothstep(0.0, 0.12, vUv.y)
-               * (1.0 - smoothstep(0.78, 1.0, vUv.y));
+    float mask = smoothstep(0.0, 0.025, d)
+               * (1.0 - smoothstep(0.92, 1.0, d))
+               * smoothstep(0.0, 0.04, vUv.y)
+               * (1.0 - smoothstep(0.92, 1.0, vUv.y));
 
     float density = 1.6 + uPitch * 1.6;
-    float flowA = sin(zCoord * 0.46 + uTime * 1.4 + uSide * 0.8) * (0.9 + uEnergy * 0.55)
+    float flowA = sin(zCoord * 0.46 + uTime * 1.4 + uSide * 0.8) * (0.9 + uEnergy * 0.45)
                 + cos(xDist * 0.55 - zCoord * 0.24 - uTime * 1.1) * 0.65;
     float phaseA = xDist * density + flowA * 1.65;
-    float coreA = pow(max(0.0001, abs(cos(phaseA))), 14.0);
-    float haloA = pow(max(0.0001, abs(cos(phaseA))), 4.0);
+    float coreA = pow(max(0.0001, abs(cos(phaseA))), 24.0);
+    float haloA = pow(max(0.0001, abs(cos(phaseA))), 8.0);
 
     float pPhase = 0.0;
     if (uPattern < 0.5) {
@@ -119,24 +119,24 @@ const LEAD_LINES_FRAG = /* glsl */ `
     } else {
       pPhase = (xDist * 2.2 + sin(zCoord * 0.65 - uTime * 2.0) * 1.8) * 1.15;
     }
-    float coreB = pow(max(0.0001, abs(cos(pPhase))), 12.0);
-    float haloB = pow(max(0.0001, abs(cos(pPhase))), 3.5);
+    float coreB = pow(max(0.0001, abs(cos(pPhase))), 22.0);
+    float haloB = pow(max(0.0001, abs(cos(pPhase))), 7.0);
 
-    float railGlow = exp(-pow((d - 0.045) * 32.0, 2.0)) * (0.55 + uEnergy * 0.55);
-    float waveFront = exp(-pow((d - uPulse * 1.1) * 8.5, 2.0)) * (1.0 - smoothstep(0.6, 1.15, uPulse));
+    float railGlow = exp(-pow((xDist - 0.35) * 3.0, 2.0)) * (0.28 + uEnergy * 0.35);
+    float waveFront = exp(-pow((d - uPulse * 1.15) * 6.5, 2.0)) * (1.0 - smoothstep(0.65, 1.2, uPulse));
 
-    float lineVal = (coreA * 1.05 + haloA * 0.32) * (0.42 + uEnergy * 0.9)
-                  + (coreB * 0.85 + haloB * 0.25) * (0.28 + uEnergy * 0.85)
-                  + railGlow * 0.75
-                  + waveFront * 1.15 * max(0.25, uEnergy);
+    float lineVal = (coreA * 0.72 + haloA * 0.14) * (0.28 + uEnergy * 0.56)
+                  + (coreB * 0.52 + haloB * 0.10) * (0.18 + uEnergy * 0.48)
+                  + railGlow * 0.30
+                  + waveFront * 0.48 * max(0.2, uEnergy);
 
     vec3 colA = neonHue(fract(uHue + d * 0.32 + sin(zCoord * 0.14) * 0.12));
     vec3 colB = neonHue(fract(uPrevHue + 0.38 - d * 0.24 + uTime * 0.08));
     vec3 col = mix(colA, colB, clamp(coreB * 0.75 + waveFront * 0.5, 0.0, 1.0));
 
     float sideGain = 0.78 + 0.35 * clamp(uSide * uSideBoost, -0.4, 1.0);
-    float alpha = clamp(lineVal * mask * sideGain * (0.38 + uEnergy * 0.62), 0.0, 0.95);
-    gl_FragColor = vec4(col * alpha * 1.25, alpha);
+    float alpha = clamp(lineVal * mask * sideGain * (0.26 + uEnergy * 0.44), 0.0, 0.58);
+    gl_FragColor = vec4(col, alpha);
   }
 `;
 
@@ -356,14 +356,14 @@ export class CatnipBrigadeScene implements VisualizerScene {
     rim.position.set(-9, 5, -10);
     this.worldRoot.add(hemi, sun, rim);
 
-    const leadLinesGeo = new THREE.PlaneGeometry(12.2, 32);
+    const leadLinesGeo = new THREE.PlaneGeometry(16.8, 48);
     leadLinesGeo.rotateX(-Math.PI / 2);
     const makeLeadLinesMat = (side: number): THREE.ShaderMaterial =>
       new THREE.ShaderMaterial({
         vertexShader: LEAD_LINES_VERT,
         fragmentShader: LEAD_LINES_FRAG,
         transparent: true,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
         uniforms: {
@@ -382,9 +382,9 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.leadLinesMatL = makeLeadLinesMat(-1.0);
     this.leadLinesMatR = makeLeadLinesMat(1.0);
     const leadPlaneL = new THREE.Mesh(leadLinesGeo, this.leadLinesMatL);
-    leadPlaneL.position.set(-10.45, 0.016, -5.5);
+    leadPlaneL.position.set(-12.6, 0.014, -4.0);
     const leadPlaneR = new THREE.Mesh(leadLinesGeo, this.leadLinesMatR);
-    leadPlaneR.position.set(10.45, 0.016, -5.5);
+    leadPlaneR.position.set(12.6, 0.014, -4.0);
     this.worldRoot.add(leadPlaneL, leadPlaneR);
     this.disposables.push(leadLinesGeo, this.leadLinesMatL, this.leadLinesMatR);
 
@@ -555,7 +555,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadRingMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.62,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -565,7 +565,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadCometMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.64,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -575,7 +575,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadBeamMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -586,7 +586,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadStarMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.65,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -1153,14 +1153,14 @@ export class CatnipBrigadeScene implements VisualizerScene {
       }
       case 6: {
         // Lead: pitch-differentiated rings/comets/pillars/stars + cat groove + trippy flank ground lines
-        this.leadShimmer = Math.min(1.5, this.leadShimmer + 1.1 * vel);
+        this.leadShimmer = Math.min(1.05, this.leadShimmer + 0.72 * vel);
         this.leadPrevHue = this.leadHue;
         this.leadHue = (event.note % 12) / 12;
         this.leadPitch = (event.note % 24) / 23;
         this.leadPattern = event.note % 4;
         this.leadGroundEnergy = Math.min(
-          1.35,
-          Math.max(this.leadGroundEnergy, 0.65) + 0.65 * vel,
+          1.0,
+          Math.max(this.leadGroundEnergy, 0.42) + 0.42 * vel,
         );
         this.leadPulseAge = 0;
         this.leadSideBias = event.note % 2 === 0 ? -1 : 1;
