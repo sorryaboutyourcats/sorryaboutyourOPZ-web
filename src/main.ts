@@ -9,9 +9,12 @@ import {
   OPZ_TRACK_MAP,
   PUNCH_IN_CHANNEL,
 } from './midi/opzMapping';
-import { BlankScene } from './scenes/BlankScene';
+import { KiraPolygraphScene } from './scenes/KiraPolygraphScene';
 import { MarioScene } from './scenes/MarioScene';
+import { MyceliumLoomScene } from './scenes/MyceliumLoomScene';
+import { PebblePilgrimsScene } from './scenes/PebblePilgrimsScene';
 import { Stage3DScene } from './scenes/Stage3DScene';
+import { TombolaVaultScene } from './scenes/TombolaVaultScene';
 import type { VisualizerModeId, VisualizerScene } from './scenes/VisualizerScene';
 import { WebcamScene } from './scenes/WebcamScene';
 import { HudController, type ModeMeta } from './ui/HudController';
@@ -55,22 +58,74 @@ function bootstrap(): void {
 
   const marioScene = new MarioScene();
   const webcamScene = new WebcamScene();
-  const blankScene = new BlankScene();
   const stage3DScene = new Stage3DScene();
+  const kiraPolygraphScene = new KiraPolygraphScene();
+  const pebblePilgrimsScene = new PebblePilgrimsScene();
+  const tombolaVaultScene = new TombolaVaultScene();
+  const myceliumLoomScene = new MyceliumLoomScene();
 
   const scenes: Record<VisualizerModeId, VisualizerScene> = {
     mario: marioScene,
     webcam: webcamScene,
-    blank: blankScene,
     stage3d: stage3DScene,
+    kirapolygraph: kiraPolygraphScene,
+    pebblepilgrims: pebblePilgrimsScene,
+    tombolavault: tombolaVaultScene,
+    myceliumloom: myceliumLoomScene,
   };
 
   const modes: ModeMeta[] = [
-    { id: 'mario', key: '1', label: 'Mario', title: 'Mario & The Gang' },
-    { id: 'webcam', key: '2', label: 'Webcam', title: 'sorryaboutyourwebcam' },
-    { id: 'blank', key: '3', label: 'Blank', title: 'Nothing (Blackout)' },
-    { id: 'stage3d', key: '4', label: '3D Stage', title: '3D Stage (OP-Z Walls)' },
+    {
+      id: 'mario',
+      key: '1',
+      label: 'Mario',
+      title: marioScene.name,
+      description: marioScene.description,
+    },
+    {
+      id: 'webcam',
+      key: '2',
+      label: 'Webcam',
+      title: webcamScene.name,
+      description: webcamScene.description,
+    },
+    {
+      id: 'stage3d',
+      key: '3',
+      label: '3D Stage',
+      title: stage3DScene.name,
+      description: stage3DScene.description,
+    },
+    {
+      id: 'kirapolygraph',
+      key: '4',
+      label: 'Kira Polygraph',
+      title: kiraPolygraphScene.name,
+      description: kiraPolygraphScene.description,
+    },
+    {
+      id: 'pebblepilgrims',
+      key: '5',
+      label: 'Pebble Pilgrims',
+      title: pebblePilgrimsScene.name,
+      description: pebblePilgrimsScene.description,
+    },
+    {
+      id: 'tombolavault',
+      key: '6',
+      label: 'Tombola Vault',
+      title: tombolaVaultScene.name,
+      description: tombolaVaultScene.description,
+    },
+    {
+      id: 'myceliumloom',
+      key: '7',
+      label: 'Mycelium Loom',
+      title: myceliumLoomScene.name,
+      description: myceliumLoomScene.description,
+    },
   ];
+  const modeByKey = new Map<string, VisualizerModeId>(modes.map((m) => [m.key, m.id]));
 
   let activeScene: VisualizerScene = marioScene;
   let renderWidth = 1280;
@@ -169,20 +224,9 @@ function bootstrap(): void {
 
     if (e.repeat) return;
 
-    if (key === '1') {
-      switchMode('mario');
-      return;
-    }
-    if (key === '2') {
-      switchMode('webcam');
-      return;
-    }
-    if (key === '3') {
-      switchMode('blank');
-      return;
-    }
-    if (key === '4') {
-      switchMode('stage3d');
+    const modeId = modeByKey.get(key);
+    if (modeId) {
+      switchMode(modeId);
       return;
     }
     if (key === 'b') {

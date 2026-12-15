@@ -7,7 +7,7 @@ const COLS_PER_ROW = 24;
 
 export class Stage3DScene implements VisualizerScene {
   readonly id = 'stage3d' as const;
-  readonly keyBinding = '4';
+  readonly keyBinding = '3';
   readonly name = '3D Stage (OP-Z Walls)';
   readonly description = '8-row 3D reactive pillar stage inspired by tripp new.unity — ready to extend for WebXR';
 

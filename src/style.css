@@ -201,6 +201,30 @@ body,
   gap: 6px;
 }
 
+.mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.mode-bar-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.mode-bar .deck-btn.active {
+  background: rgba(255, 90, 54, 0.2);
+  color: var(--text-primary);
+  border-color: var(--opz-coral);
+}
+
 .deck-select {
   appearance: none;
   background: var(--bg-pad);

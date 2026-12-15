@@ -18,6 +18,7 @@ export interface ModeMeta {
   key: string;
   label: string;
   title: string;
+  description?: string;
 }
 
 export interface HudCallbacks {
@@ -136,17 +137,6 @@ export class HudController {
     });
     leftGroup.appendChild(this.midiSelectEl);
 
-    for (const m of this.modes) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `deck-btn${m.id === this.activeModeId ? ' active' : ''}`;
-      btn.id = `mode-btn-${m.id}`;
-      btn.innerHTML = `<span class="key-badge">${m.key}</span><span>${m.label}</span>`;
-      btn.addEventListener('click', () => this.callbacks.onSelectMode(m.id));
-      leftGroup.appendChild(btn);
-      this.modeButtons.set(m.id, btn);
-    }
-
     // Webcam contextual controls
     this.webcamControlsEl = document.createElement('div');
     this.webcamControlsEl.className = 'toolbar-group hidden';
@@ -236,6 +226,28 @@ export class HudController {
     toolbar.appendChild(leftGroup);
     toolbar.appendChild(rightGroup);
     this.deckEl.appendChild(toolbar);
+
+    // Dedicated Visualizers Selector Bar
+    const modeBar = document.createElement('div');
+    modeBar.className = 'mode-bar';
+    modeBar.setAttribute('aria-label', 'Visualizer Modes');
+    const modeLabel = document.createElement('span');
+    modeLabel.className = 'mode-bar-label';
+    modeLabel.textContent = 'Visualizers';
+    modeBar.appendChild(modeLabel);
+
+    for (const m of this.modes) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `deck-btn${m.id === this.activeModeId ? ' active' : ''}`;
+      btn.id = `mode-btn-${m.id}`;
+      btn.title = m.description ?? m.title;
+      btn.innerHTML = `<span class="key-badge">${m.key}</span><span>${m.label}</span>`;
+      btn.addEventListener('click', () => this.callbacks.onSelectMode(m.id));
+      modeBar.appendChild(btn);
+      this.modeButtons.set(m.id, btn);
+    }
+    this.deckEl.appendChild(modeBar);
 
     // Track Pads (Ch 1-8)
     const trackHead = document.createElement('div');
@@ -338,7 +350,7 @@ export class HudController {
     const footer = document.createElement('div');
     footer.className = 'deck-footer';
     footer.innerHTML = `
-      <span>Keys: 1–4 Modes · Q–I Tracks · A–Enter Punch-In FX · B Bank · Tab HUD · Esc Clear</span>
+      <span>Keys: 1–${this.modes.length} Modes · Q–I Tracks · A–Enter Punch-In FX · B Bank · Tab HUD · Esc Clear</span>
       <span class="midi-monitor" id="midi-monitor">MIDI: Waiting for OP-Z or virtual trigger…</span>
     `;
     this.monitorEl = footer.querySelector('#midi-monitor')!;

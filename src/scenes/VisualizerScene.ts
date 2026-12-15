@@ -1,7 +1,14 @@
 import type * as THREE from 'three';
 import type { MidiCCEvent, MidiNoteEvent } from '../midi/types';
 
-export type VisualizerModeId = 'mario' | 'webcam' | 'blank' | 'stage3d';
+export type VisualizerModeId =
+  | 'mario'
+  | 'webcam'
+  | 'stage3d'
+  | 'kirapolygraph'
+  | 'pebblepilgrims'
+  | 'tombolavault'
+  | 'myceliumloom';
 
 export interface VisualizerScene {
   readonly id: VisualizerModeId;

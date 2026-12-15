@@ -21,8 +21,11 @@ Open `http://localhost:5173` in Brave/Chrome.
 | --- | --- | --- |
 | `1` | **Mario & The Gang** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
 | `2` | **sorryaboutyourwebcam** | Port of `Assets/webcam.unity` (`getUserMedia` camera feed + reactive test pattern) |
-| `3` | **Nothing (Blackout)** | Pure black canvas for live VJ blackouts |
-| `4` | **3D Stage (OP-Z Walls)** | Extensible 8-row spring-reactive 3D pillar stage + WebXR starting point |
+| `3` | **3D Stage (OP-Z Walls)** | Extensible 8-row spring-reactive 3D pillar stage + WebXR starting point |
+| `4` | **Kira Polygraph** | Processing-inspired paper-and-ink generative geometry (homage to I Am Robot and Proud) |
+| `5` | **Pebble Pilgrims** | Minimalist 3D folk-tale march inspired by Eran Hilleli's OP-Z Videolab *Z-Land* |
+| `6` | **Tombola Vault** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber |
+| `7` | **Mycelium Loom** | Original 3D bioluminescent mycorrhizal silk network woven from OP-Z track conversations |
 
 ### Other Shortcuts
 - `Q W E R T Y U I` — Trigger OP-Z Track Channels **1–8**
