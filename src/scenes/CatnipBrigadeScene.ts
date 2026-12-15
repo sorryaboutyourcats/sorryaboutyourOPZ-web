@@ -16,6 +16,7 @@ const LANE_XS = [-3.15, -1.05, 1.05, 3.15] as const;
 const SCROLL_Z_MIN = -22;
 const SCROLL_Z_MAX = 12;
 const SCROLL_SPAN = SCROLL_Z_MAX - SCROLL_Z_MIN;
+const MOWER_AIRBORNE_CUT_Y = 0.62;
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vWorldDir;
@@ -289,11 +290,11 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private readonly clippings: ClippingParticle[] = [];
   private clippingCursor = 0;
   private readonly shardPalette = [
-    new THREE.Color(0x22c55e),
-    new THREE.Color(0x84cc16),
     new THREE.Color(0x4ade80),
-    new THREE.Color(0x16a34a),
-    new THREE.Color(0xc084fc),
+    new THREE.Color(0xa3e635),
+    new THREE.Color(0x22c55e),
+    new THREE.Color(0x86efac),
+    new THREE.Color(0xd8b4fe),
   ];
 
   // Expressive pitch-differentiated Lead FX pools (rings, comets, beams, stars)
@@ -537,6 +538,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       flatShading: true,
     });
     this.catnipLeafMesh = new THREE.InstancedMesh(leafGeo, leafMat, CATNIP_COUNT);
+    this.catnipLeafMesh.frustumCulled = false;
     this.catnipLeafMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
     const flowerGeo = new THREE.DodecahedronGeometry(0.088, 0);
@@ -548,6 +550,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       flatShading: true,
     });
     this.catnipFlowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, CATNIP_COUNT);
+    this.catnipFlowerMesh.frustumCulled = false;
     this.catnipFlowerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
     this.worldRoot.add(this.catnipLeafMesh, this.catnipFlowerMesh);
@@ -555,14 +558,17 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.initCatnipField();
 
     // 520 Crisp faceted mowing shards (emerald greens + lavender blossom tips)
-    const clipGeo = new THREE.ConeGeometry(0.065, 0.22, 3);
+    const clipGeo = new THREE.ConeGeometry(0.085, 0.26, 3);
     clipGeo.rotateX(Math.PI / 2);
     const clipMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.58,
+      emissive: 0x14532d,
+      emissiveIntensity: 0.28,
+      roughness: 0.5,
       flatShading: true,
     });
     this.clippingMesh = new THREE.InstancedMesh(clipGeo, clipMat, CLIPPING_COUNT);
+    this.clippingMesh.frustumCulled = false;
     this.clippingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.worldRoot.add(this.clippingMesh);
     this.disposables.push(clipGeo, clipMat);
@@ -595,7 +601,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadRingMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -605,7 +611,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadCometMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.64,
+      opacity: 0.34,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -615,18 +621,18 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const leadBeamMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.12,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.leadBeamMesh = this.initLeadPool(leadBeamGeo, leadBeamMat, this.leadBeams);
 
-    const leadStarGeo = new THREE.IcosahedronGeometry(0.36, 0);
+    const leadStarGeo = new THREE.IcosahedronGeometry(0.22, 0);
     const leadStarMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.30,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -641,6 +647,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       blending: THREE.AdditiveBlending,
     });
     this.pollenMesh = new THREE.InstancedMesh(pollenGeo, pollenMat, POLLEN_COUNT);
+    this.pollenMesh.frustumCulled = false;
     this.pollenMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.worldRoot.add(this.pollenMesh);
     this.disposables.push(pollenGeo, pollenMat);
@@ -654,6 +661,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     pool: LeadFxParticle[],
   ): THREE.InstancedMesh {
     const mesh = new THREE.InstancedMesh(geo, mat, LEAD_POOL_SIZE);
+    mesh.frustumCulled = false;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.worldRoot.add(mesh);
     this.disposables.push(geo, mat);
@@ -1315,21 +1323,31 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
     switch (event.channel) {
       case 1: {
-        // Kick: lift brigade into the air cleanly (airborne mowers skip cutting ground catnip)
+        // Kick: beat-scaled hop lift so normal beats bounce cleanly at any BPM while rapid drum FX still lifts high
+        const hopTempoScale = Math.max(0.85, Math.min(2.0, this.currentBpm / 120));
         for (const cat of this.cats) {
-          cat.hopVel = Math.min(5.2, Math.max(cat.hopVel, 0) + 2.8 * vel);
+          cat.hopVel = Math.min(
+            5.2 * hopTempoScale,
+            Math.max(cat.hopVel, 0) + 2.8 * vel * hopTempoScale,
+          );
         }
         break;
       }
       case 2: {
-        // Snare: mower deck tilt shudder + speed-scaled clipping spray burst only while grounded & moving
+        // Snare: mower deck tilt shudder + speed-scaled clipping spray burst while below airborne cutoff & moving
         const cat = this.cats[event.note % this.cats.length];
         cat.tiltImpulse = (event.note % 2 === 0 ? 1 : -1) * 0.25 * vel;
-        if (this.motionFactor > 0.05 && cat.hopY <= 0.14) {
+        if (this.motionFactor > 0.05 && cat.hopY <= MOWER_AIRBORNE_CUT_Y) {
           const speedRatio = this.getSpeedRatio();
           const shardScale = Math.pow(speedRatio, 1.45);
           const count = Math.max(2, Math.min(26, Math.round(14 * shardScale)));
-          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, count, speedRatio);
+          this.emitClippings(
+            cat.root.position.x,
+            0.16 + cat.hopY * 0.5,
+            cat.root.position.z - 0.64,
+            count,
+            speedRatio,
+          );
         }
         break;
       }
@@ -1343,11 +1361,17 @@ export class CatnipBrigadeScene implements VisualizerScene {
         const idx = event.note % this.cats.length;
         const cat = this.cats[idx];
         cat.turbo = Math.min(1.5, cat.turbo + 1.2 * vel);
-        if (this.motionFactor > 0.05 && cat.hopY <= 0.14) {
+        if (this.motionFactor > 0.05 && cat.hopY <= MOWER_AIRBORNE_CUT_Y) {
           const speedRatio = this.getSpeedRatio();
           const shardScale = Math.pow(speedRatio, 1.45);
           const count = Math.max(1, Math.min(20, Math.round(10 * shardScale)));
-          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, count, speedRatio);
+          this.emitClippings(
+            cat.root.position.x,
+            0.16 + cat.hopY * 0.5,
+            cat.root.position.z - 0.64,
+            count,
+            speedRatio,
+          );
         }
         break;
       }
@@ -1525,6 +1549,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       safeDt * (0.4 + this.arpEnergy * 1.1) * this.motionFactor * (dir === 0 ? 0 : dir);
 
     const m = this.motionFactor;
+    const hopTempoScale = Math.max(0.85, Math.min(2.0, this.currentBpm / 120));
 
     // Animate cats & chunky mowers marching forward in -Z (stand still when stopped/all muted!)
     for (let i = 0; i < this.cats.length; i++) {
@@ -1537,7 +1562,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       cat.stridePhase += safeDt * 8.2 * bpmRatio * (1 + cat.turbo * 0.45) * m * dir;
 
       // Hop lift & soft ceiling clamp
-      cat.hopVel -= 14.5 * safeDt;
+      cat.hopVel -= 16.5 * hopTempoScale * hopTempoScale * safeDt;
       cat.hopY = Math.max(0, cat.hopY + cat.hopVel * safeDt);
       if (cat.hopY > 3.8) {
         cat.hopY = 3.8;
@@ -1605,7 +1630,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       if (m > 0.05) {
         for (let c = 0; c < this.cats.length; c++) {
           const cat = this.cats[c];
-          if (cat.hopY > 0.14) continue;
+          if (cat.hopY > MOWER_AIRBORNE_CUT_Y) continue;
           const mowerX = cat.root.position.x;
           const mowerZ = cat.root.position.z - 0.64;
           if (
@@ -1618,7 +1643,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
             const emitCount = Math.floor(this.shardFraction);
             this.shardFraction -= emitCount;
             if (emitCount > 0) {
-              this.emitClippings(mowerX, 0.16, mowerZ, emitCount, speedRatio);
+              this.emitClippings(mowerX, 0.16 + cat.hopY * 0.5, mowerZ, emitCount, speedRatio);
             }
           }
         }
