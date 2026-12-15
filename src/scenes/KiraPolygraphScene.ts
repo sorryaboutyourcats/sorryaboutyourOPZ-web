@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent } from '../midi/types';
+import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
 import type { VisualizerScene } from './VisualizerScene';
 
 interface RisoPalette {
@@ -81,21 +81,6 @@ interface BauhausStamp {
   maxLife: number;
 }
 
-interface HoppingShape {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  gravity: number;
-  size: number;
-  angle: number;
-  spin: number;
-  kind: 0 | 1 | 2 | 3 | 4; // triangle, hollow square, capsule, diamond, plus
-  colorIdx: number;
-  life: number;
-  maxLife: number;
-}
-
 interface ChordBloom {
   x: number;
   y: number;
@@ -123,7 +108,7 @@ const MATRIX_ROWS = 9;
 const MAX_RINGS = 28;
 const MAX_ZIGZAGS = 20;
 const MAX_STAMPS = 22;
-const MAX_SHAPES = 36;
+const MAX_ARP_NODES = 18;
 const MAX_BLOOMS = 18;
 const MAX_LEAD_NODES = 18;
 
@@ -169,10 +154,15 @@ export class KiraPolygraphScene implements VisualizerScene {
   private rings: ConcentricRing[] = [];
   private zigzags: ZigZagSweep[] = [];
   private stamps: BauhausStamp[] = [];
-  private shapes: HoppingShape[] = [];
   private blooms: ChordBloom[] = [];
   private leadNodes: ConstellationNode[] = [];
   private leadCursor = 0;
+  private arpNodes: ConstellationNode[] = [];
+  private arpCursor = 0;
+
+  private tapeSpeed = 1.0;
+  private tapeAlteration = 0;
+  private tapeLoopActive = false;
 
   constructor() {
     this.scene.background = new THREE.Color(0xf4efe6);
@@ -194,7 +184,7 @@ export class KiraPolygraphScene implements VisualizerScene {
     this.mesh = new THREE.Mesh(geom, mat);
     this.scene.add(this.mesh);
 
-    // Seed gentle initial constellation nodes so the scene feels alive immediately
+    // Seed gentle initial Lead + Arp dual-pen polygraph nodes
     for (let i = 0; i < 6; i++) {
       this.leadNodes.push({
         xNorm: 0.18 + (i / 5) * 0.64,
@@ -202,6 +192,14 @@ export class KiraPolygraphScene implements VisualizerScene {
         yCurrent: 0.44 + Math.sin(i * 1.1) * 0.12,
         yVel: 0,
         colorIdx: i % 5,
+        age: i * 0.25,
+      });
+      this.arpNodes.push({
+        xNorm: 0.14 + (i / 5) * 0.72,
+        yTarget: 0.36 - Math.cos(i * 1.25) * 0.11,
+        yCurrent: 0.36 - Math.cos(i * 1.25) * 0.11,
+        yVel: 0,
+        colorIdx: (i + 2) % 5,
         age: i * 0.25,
       });
     }
@@ -357,24 +355,28 @@ export class KiraPolygraphScene implements VisualizerScene {
         break;
       }
       case 7: {
-        // Arp: playful hopping geometric primitives on parabolic arcs ("Sound Shapes")
-        if (this.shapes.length >= MAX_SHAPES) this.shapes.shift();
-        const startX = this.canvasW * (0.15 + ((event.note % 16) / 15) * 0.7);
-        const dir = event.note % 2 === 0 ? 1 : -1;
-        this.shapes.push({
-          x: startX,
-          y: this.canvasH * 0.74,
-          vx: dir * minDim * (0.08 + ((event.note % 5) * 0.03)),
-          vy: -minDim * (0.48 + vel * 0.34),
-          gravity: minDim * 0.92,
-          size: minDim * (0.02 + vel * 0.018),
-          angle: 0,
-          spin: dir * (2.5 + vel * 3.0),
-          kind: (event.note % 5) as 0 | 1 | 2 | 3 | 4,
-          colorIdx,
-          life: 0,
-          maxLife: 1.5,
-        });
+        // Arp: companion polygraph pitch trace mirroring & interlocking with Lead
+        this.arpCursor = (this.arpCursor + 1) % MAX_ARP_NODES;
+        const xNorm = 0.08 + (this.arpCursor / (MAX_ARP_NODES - 1)) * 0.84;
+        const pitchNorm = (event.note % 24) / 23;
+        const yTarget = 0.54 - pitchNorm * 0.38;
+        if (this.arpNodes.length < MAX_ARP_NODES) {
+          this.arpNodes.push({
+            xNorm,
+            yTarget,
+            yCurrent: yTarget - 0.08,
+            yVel: 0.95 * vel,
+            colorIdx,
+            age: 0,
+          });
+        } else {
+          const node = this.arpNodes[this.arpCursor];
+          node.xNorm = xNorm;
+          node.yTarget = yTarget;
+          node.yVel += 1.15 * vel;
+          node.colorIdx = colorIdx;
+          node.age = 0;
+        }
         break;
       }
       case 8: {
@@ -418,78 +420,83 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
   }
 
+  onTape(tape: TapeSnapshot): void {
+    this.tapeSpeed = tape.speed;
+    this.tapeAlteration = tape.alteration;
+    this.tapeLoopActive = tape.loopActive;
+  }
+
   update(dt: number, elapsed: number): void {
-    const safeDt = Math.min(0.05, Math.max(0.001, dt));
+    const safeDt = Math.min(0.05, Math.max(0, dt));
     const palette = PALETTES[this.paletteIdx];
     (this.scene.background as THREE.Color).set(palette.paper);
 
-    // Update damped springs & timers
-    this.gridPulse = Math.max(0, this.gridPulse - safeDt * 3.2);
+    if (safeDt > 0.0001) {
+      const dir = Math.abs(this.tapeSpeed) < 0.02 ? 0 : Math.sign(this.tapeSpeed);
 
-    const compassForce = 180 * (this.compassTarget - this.compassAngle) - 18 * this.compassVel;
-    this.compassVel += compassForce * safeDt;
-    this.compassAngle += this.compassVel * safeDt + this.compassSpinRate * safeDt;
+      // Update damped springs & timers
+      this.gridPulse = Math.max(0, this.gridPulse - safeDt * 3.2);
 
-    const bassForce = -110 * (this.bassAmp - 0.08) - 12 * this.bassAmpVel;
-    this.bassAmpVel += bassForce * safeDt;
-    this.bassAmp = Math.max(0.03, Math.min(0.45, this.bassAmp + this.bassAmpVel * safeDt));
-    this.bassPhase += safeDt * (1.8 + this.bassAmp * 6.5);
+      const compassForce = 180 * (this.compassTarget - this.compassAngle) - 18 * this.compassVel;
+      this.compassVel += compassForce * safeDt;
+      this.compassAngle += this.compassVel * safeDt + this.compassSpinRate * dir * safeDt;
 
-    for (let i = 0; i < this.matrixEnergy.length; i++) {
-      if (this.matrixEnergy[i] > 0) {
-        this.matrixEnergy[i] = Math.max(0, this.matrixEnergy[i] - safeDt * 1.85);
+      const bassForce = -110 * (this.bassAmp - 0.08) - 12 * this.bassAmpVel;
+      this.bassAmpVel += bassForce * safeDt;
+      this.bassAmp = Math.max(0.03, Math.min(0.45, this.bassAmp + this.bassAmpVel * safeDt));
+      this.bassPhase += safeDt * (1.8 + this.bassAmp * 6.5) * dir;
+
+      for (let i = 0; i < this.matrixEnergy.length; i++) {
+        if (this.matrixEnergy[i] > 0) {
+          this.matrixEnergy[i] = Math.max(0, this.matrixEnergy[i] - safeDt * 1.85);
+        }
       }
-    }
 
-    for (let i = this.rings.length - 1; i >= 0; i--) {
-      const r = this.rings[i];
-      r.life += safeDt;
-      r.radius += r.speed * safeDt;
-      if (r.life >= r.maxLife || r.radius > r.maxRadius) {
-        this.rings.splice(i, 1);
+      for (let i = this.rings.length - 1; i >= 0; i--) {
+        const r = this.rings[i];
+        r.life += safeDt;
+        r.radius += r.speed * safeDt;
+        if (r.life >= r.maxLife || r.radius > r.maxRadius) {
+          this.rings.splice(i, 1);
+        }
       }
-    }
 
-    for (let i = this.zigzags.length - 1; i >= 0; i--) {
-      const z = this.zigzags[i];
-      z.life += safeDt;
-      z.x += z.vx * safeDt;
-      z.y += z.vy * safeDt;
-      if (z.life >= z.maxLife) this.zigzags.splice(i, 1);
-    }
-
-    for (let i = this.stamps.length - 1; i >= 0; i--) {
-      const s = this.stamps[i];
-      s.life += safeDt;
-      s.x += s.vx * safeDt;
-      s.angle += s.spin * safeDt;
-      if (s.life >= s.maxLife) this.stamps.splice(i, 1);
-    }
-
-    for (let i = this.shapes.length - 1; i >= 0; i--) {
-      const sh = this.shapes[i];
-      sh.life += safeDt;
-      sh.x += sh.vx * safeDt;
-      sh.vy += sh.gravity * safeDt;
-      sh.y += sh.vy * safeDt;
-      sh.angle += sh.spin * safeDt;
-      if (sh.life >= sh.maxLife || sh.y > this.canvasH + 60) {
-        this.shapes.splice(i, 1);
+      for (let i = this.zigzags.length - 1; i >= 0; i--) {
+        const z = this.zigzags[i];
+        z.life += safeDt;
+        z.x += z.vx * safeDt;
+        z.y += z.vy * safeDt;
+        if (z.life >= z.maxLife) this.zigzags.splice(i, 1);
       }
-    }
 
-    for (let i = this.blooms.length - 1; i >= 0; i--) {
-      const b = this.blooms[i];
-      b.life += safeDt;
-      b.radius += (b.targetRadius - b.radius) * Math.min(1, safeDt * 4.5);
-      if (b.life >= b.maxLife) this.blooms.splice(i, 1);
-    }
+      for (let i = this.stamps.length - 1; i >= 0; i--) {
+        const s = this.stamps[i];
+        s.life += safeDt;
+        s.x += s.vx * safeDt;
+        s.angle += s.spin * safeDt;
+        if (s.life >= s.maxLife) this.stamps.splice(i, 1);
+      }
 
-    for (const node of this.leadNodes) {
-      node.age += safeDt;
-      const f = 140 * (node.yTarget - node.yCurrent) - 14 * node.yVel;
-      node.yVel += f * safeDt;
-      node.yCurrent += node.yVel * safeDt;
+      for (let i = this.blooms.length - 1; i >= 0; i--) {
+        const b = this.blooms[i];
+        b.life += safeDt;
+        b.radius += (b.targetRadius - b.radius) * Math.min(1, safeDt * 4.5);
+        if (b.life >= b.maxLife) this.blooms.splice(i, 1);
+      }
+
+      for (const node of this.leadNodes) {
+        node.age += safeDt;
+        const f = 140 * (node.yTarget - node.yCurrent) - 14 * node.yVel;
+        node.yVel += f * safeDt;
+        node.yCurrent += node.yVel * safeDt;
+      }
+
+      for (const node of this.arpNodes) {
+        node.age += safeDt;
+        const f = 165 * (node.yTarget - node.yCurrent) - 13 * node.yVel;
+        node.yVel += f * safeDt;
+        node.yCurrent += node.yVel * safeDt;
+      }
     }
 
     this.drawCanvas(elapsed, palette);
@@ -771,55 +778,100 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.restore();
     }
 
-    // 9. Ch 7 Arp: Hopping geometric primitives on parabolic arcs ("Sound Shapes")
-    for (const sh of this.shapes) {
-      const fade = Math.max(0, 1 - sh.life / sh.maxLife);
-      ctx.save();
-      ctx.translate(sh.x, sh.y);
-      ctx.rotate(sh.angle);
-      ctx.globalAlpha = fade;
-      const color = palette.accents[sh.colorIdx % palette.accents.length];
-      ctx.fillStyle = color;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2.4 * this.strokeScale;
-      const r = sh.size;
+    // 9. Ch 7 Arp: Companion polygraph pitch trace with dashed ink polyline, upward stems & tie-lines
+    if (this.arpNodes.length > 1) {
+      const sortedArp = [...this.arpNodes].sort((a, b) => a.xNorm - b.xNorm);
+      const sortedLead = [...this.leadNodes].sort((a, b) => a.xNorm - b.xNorm);
 
-      if (sh.kind === 0) {
-        // Triangle
-        ctx.beginPath();
-        for (let i = 0; i < 3; i++) {
-          const a = (i * Math.PI * 2) / 3 - Math.PI / 2;
-          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      ctx.save();
+
+      // Subtle harmonic tie-lines linking Arp nodes to nearest Lead nodes
+      if (sortedLead.length > 0) {
+        ctx.strokeStyle = palette.guide;
+        ctx.lineWidth = 1.0 * this.strokeScale;
+        ctx.setLineDash([3 * this.strokeScale, 4 * this.strokeScale]);
+        for (const node of sortedArp) {
+          let nearest = sortedLead[0];
+          let bestDist = Math.abs(nearest.xNorm - node.xNorm);
+          for (let k = 1; k < sortedLead.length; k++) {
+            const d = Math.abs(sortedLead[k].xNorm - node.xNorm);
+            if (d < bestDist) {
+              bestDist = d;
+              nearest = sortedLead[k];
+            }
+          }
+          if (bestDist < 0.085) {
+            ctx.beginPath();
+            ctx.moveTo(node.xNorm * w, node.yCurrent * h);
+            ctx.lineTo(nearest.xNorm * w, nearest.yCurrent * h);
+            ctx.stroke();
+          }
         }
-        ctx.closePath();
-        ctx.fill();
-      } else if (sh.kind === 1) {
-        // Hollow square
-        ctx.strokeRect(-r * 0.85, -r * 0.85, r * 1.7, r * 1.7);
-      } else if (sh.kind === 2) {
-        // Capsule
-        ctx.beginPath();
-        ctx.roundRect(-r * 1.2, -r * 0.5, r * 2.4, r, r * 0.5);
-        ctx.fill();
-      } else if (sh.kind === 3) {
-        // Diamond
-        ctx.beginPath();
-        ctx.moveTo(0, -r * 1.1);
-        ctx.lineTo(r * 0.9, 0);
-        ctx.lineTo(0, r * 1.1);
-        ctx.lineTo(-r * 0.9, 0);
-        ctx.closePath();
-        ctx.stroke();
-      } else {
-        // Crisp plus sign
-        ctx.beginPath();
-        ctx.moveTo(-r, 0);
-        ctx.lineTo(r, 0);
-        ctx.moveTo(0, -r);
-        ctx.lineTo(0, r);
-        ctx.stroke();
       }
+
+      // Dashed companion polygraph trace
+      const lastArpColor = sortedArp[sortedArp.length - 1]?.colorIdx ?? 1;
+      ctx.strokeStyle = palette.accents[(lastArpColor + 1) % palette.accents.length];
+      ctx.lineWidth = 1.75 * this.strokeScale;
+      ctx.globalAlpha = 0.85;
+      ctx.setLineDash([7 * this.strokeScale, 4 * this.strokeScale]);
+      ctx.beginPath();
+      for (let i = 0; i < sortedArp.length; i++) {
+        const px = sortedArp[i].xNorm * w;
+        const py = sortedArp[i].yCurrent * h;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Upward datum stems & ringed node pins (mirrored against Lead's downward stems)
+      for (const node of sortedArp) {
+        const px = node.xNorm * w;
+        const py = node.yCurrent * h;
+        const fresh = Math.max(0, 1 - node.age * 0.45);
+        const accent = palette.accents[(node.colorIdx + 1) % palette.accents.length];
+
+        ctx.strokeStyle = palette.guide;
+        ctx.lineWidth = 1.05 * this.strokeScale;
+        ctx.globalAlpha = 0.72;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px, h * 0.16);
+        ctx.stroke();
+
+        const pinR = minDim * (0.0065 + fresh * 0.0075);
+        ctx.globalAlpha = 0.92;
+        ctx.strokeStyle = fresh > 0.15 ? accent : palette.ink;
+        ctx.lineWidth = 2.0 * this.strokeScale;
+        ctx.beginPath();
+        ctx.arc(px, py, pinR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (fresh > 0.25) {
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.arc(px, py, pinR * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 10. Subtle Tape Ch 11 drafting margin indicator when tape transport is altered
+    if (this.tapeAlteration > 0.04 || this.tapeLoopActive || Math.abs(this.tapeSpeed - 1.0) > 0.04) {
+      ctx.save();
+      ctx.font = `600 ${Math.round(minDim * 0.02)}px monospace`;
+      ctx.fillStyle = palette.ink;
+      ctx.globalAlpha = 0.55;
+      const tapeTag = this.tapeLoopActive
+        ? `LOOP ${this.tapeSpeed.toFixed(1)}x`
+        : this.tapeSpeed < 0
+          ? `REV ${this.tapeSpeed.toFixed(1)}x`
+          : Math.abs(this.tapeSpeed) < 0.05
+            ? 'TAPE STOP'
+            : `TAPE ${this.tapeSpeed.toFixed(1)}x`;
+      ctx.fillText(tapeTag, padX, h - padY * 0.35);
       ctx.restore();
     }
   }

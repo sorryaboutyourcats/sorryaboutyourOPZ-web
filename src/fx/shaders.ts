@@ -827,3 +827,70 @@ export function createPhotomaticMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
   });
 }
+
+// 15. OP-Z Tape Track (Ch 11) analog wow/flutter, tracking line & chromatic lag
+export function createTapeMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: null },
+      uTime: { value: 0 },
+      uAmount: { value: 0 },
+      uSpeed: { value: 1 },
+      uFilter: { value: 0.5 },
+      uResonance: { value: 0 },
+      uLoop: { value: 0 },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform sampler2D tDiffuse;
+      uniform float uTime;
+      uniform float uAmount;
+      uniform float uSpeed;
+      uniform float uFilter;
+      uniform float uResonance;
+      uniform float uLoop;
+      varying vec2 vUv;
+
+      float tapeHash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+
+      void main() {
+        vec2 uv = vUv;
+
+        // Wow & flutter horizontal shear amplified by tape alteration + resonance
+        float flutter = sin(uv.y * 18.0 + uTime * (6.0 + abs(uSpeed) * 4.0)) * (0.002 + uResonance * 0.006);
+        float headBandPos = fract(uTime * (uSpeed >= 0.0 ? 0.35 : -0.45));
+        float bandDist = abs(uv.y - headBandPos);
+        float headTear = smoothstep(0.06, 0.0, bandDist) * (0.008 + uResonance * 0.014) * sin(uv.y * 90.0 + uTime * 35.0);
+        float loopTear = uLoop * smoothstep(0.03, 0.0, abs(fract(uv.y * 6.0 - uTime * 2.5) - 0.5)) * 0.004;
+
+        float shift = (flutter + headTear + loopTear) * uAmount;
+        vec2 suv = vec2(clamp(uv.x + shift, 0.001, 0.999), uv.y);
+
+        // Chromatic tape-head lag
+        float ca = (0.0025 + abs(uSpeed - 1.0) * 0.0035 + uResonance * 0.004) * uAmount;
+        float r = texture2D(tDiffuse, vec2(clamp(suv.x + ca, 0.001, 0.999), suv.y)).r;
+        float g = texture2D(tDiffuse, suv).g;
+        float b = texture2D(tDiffuse, vec2(clamp(suv.x - ca, 0.001, 0.999), suv.y)).b;
+        vec3 col = vec3(r, g, b);
+
+        // Filter warm/cool analog magnetic coloration
+        vec3 warm = vec3(1.06, 0.99, 0.88);
+        vec3 cool = vec3(0.86, 0.98, 1.08);
+        vec3 tint = mix(warm, cool, clamp(uFilter, 0.0, 1.0));
+        col *= mix(vec3(1.0), tint, uAmount * 0.65);
+
+        // Subtle tape head snow & oxide grain
+        float grain = (tapeHash(uv * vec2(640.0, 360.0) + fract(uTime * 19.3)) - 0.5) * 0.08 * uAmount;
+        float headLine = smoothstep(0.012, 0.0, bandDist) * 0.14 * uAmount;
+        col += vec3(grain + headLine);
+
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+}

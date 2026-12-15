@@ -9,13 +9,14 @@ import {
   OPZ_TRACK_MAP,
   PUNCH_IN_CHANNEL,
 } from './midi/opzMapping';
+import { TapeState } from './midi/TapeState';
+import { BardoCrossingScene } from './scenes/BardoCrossingScene';
+import { CatnipBrigadeScene } from './scenes/CatnipBrigadeScene';
 import { KiraPolygraphScene } from './scenes/KiraPolygraphScene';
 import { MarioScene } from './scenes/MarioScene';
-import { MyceliumLoomScene } from './scenes/MyceliumLoomScene';
-import { PebblePilgrimsScene } from './scenes/PebblePilgrimsScene';
 import { Stage3DScene } from './scenes/Stage3DScene';
 import { TombolaVaultScene } from './scenes/TombolaVaultScene';
-import type { VisualizerModeId, VisualizerScene } from './scenes/VisualizerScene';
+import type { VisualizerModeId, VisualizerScene, XrSessionMode } from './scenes/VisualizerScene';
 import { WebcamScene } from './scenes/WebcamScene';
 import { HudController, type ModeMeta } from './ui/HudController';
 import { XrStageRig } from './xr/XrStageRig';
@@ -46,32 +47,35 @@ function bootstrap(): void {
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: false,
+    alpha: true,
     powerPreference: 'high-performance',
   });
+  renderer.setClearColor(0x000000, 1);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.xr.enabled = true;
 
   const midiBus = new OpzMidiBus();
   const fxState = new FxState(midiBus);
+  const tapeState = new TapeState(midiBus);
   const demoSequencer = new DemoSequencer(midiBus);
 
   const marioScene = new MarioScene();
   const webcamScene = new WebcamScene();
   const stage3DScene = new Stage3DScene();
   const kiraPolygraphScene = new KiraPolygraphScene();
-  const pebblePilgrimsScene = new PebblePilgrimsScene();
+  const catnipBrigadeScene = new CatnipBrigadeScene();
   const tombolaVaultScene = new TombolaVaultScene();
-  const myceliumLoomScene = new MyceliumLoomScene();
+  const bardoCrossingScene = new BardoCrossingScene();
 
   const scenes: Record<VisualizerModeId, VisualizerScene> = {
     mario: marioScene,
     webcam: webcamScene,
     stage3d: stage3DScene,
     kirapolygraph: kiraPolygraphScene,
-    pebblepilgrims: pebblePilgrimsScene,
+    catnipbrigade: catnipBrigadeScene,
     tombolavault: tombolaVaultScene,
-    myceliumloom: myceliumLoomScene,
+    bardocrossing: bardoCrossingScene,
   };
 
   const modes: ModeMeta[] = [
@@ -104,11 +108,11 @@ function bootstrap(): void {
       description: kiraPolygraphScene.description,
     },
     {
-      id: 'pebblepilgrims',
+      id: 'catnipbrigade',
       key: '5',
-      label: 'Pebble Pilgrims',
-      title: pebblePilgrimsScene.name,
-      description: pebblePilgrimsScene.description,
+      label: 'Catnip Brigade',
+      title: catnipBrigadeScene.name,
+      description: catnipBrigadeScene.description,
     },
     {
       id: 'tombolavault',
@@ -118,11 +122,11 @@ function bootstrap(): void {
       description: tombolaVaultScene.description,
     },
     {
-      id: 'myceliumloom',
+      id: 'bardocrossing',
       key: '7',
-      label: 'Mycelium Loom',
-      title: myceliumLoomScene.name,
-      description: myceliumLoomScene.description,
+      label: 'Bardo Crossing',
+      title: bardoCrossingScene.name,
+      description: bardoCrossingScene.description,
     },
   ];
   const modeByKey = new Map<string, VisualizerModeId>(modes.map((m) => [m.key, m.id]));
@@ -139,6 +143,7 @@ function bootstrap(): void {
     hudRoot,
     midiBus,
     fxState,
+    tapeState,
     demoSequencer,
     webcamScene,
     xrRig,
@@ -149,13 +154,31 @@ function bootstrap(): void {
     },
   );
 
+  function syncSceneXrMode(): void {
+    const status = xrRig.getStatus();
+    const useNative =
+      status.activeMode !== 'none' &&
+      Boolean(activeScene.supportsNativeXr) &&
+      !status.preferCinemaScreen;
+    const effectiveMode: XrSessionMode = useNative ? status.activeMode : 'none';
+    activeScene.setXrMode?.(effectiveMode);
+  }
+
   function switchMode(modeId: VisualizerModeId): void {
     if (activeScene.id === modeId) return;
+    activeScene.setXrMode?.('none');
     activeScene.onExit?.();
     activeScene = scenes[modeId];
     activeScene.onResize(window.innerWidth, window.innerHeight);
     activeScene.onEnter?.();
+    syncSceneXrMode();
     hud.setActiveMode(modeId, true);
+  }
+
+  function stepMode(delta: number): void {
+    const idx = modes.findIndex((m) => m.id === activeScene.id);
+    const nextIdx = (idx + delta + modes.length) % modes.length;
+    switchMode(modes[nextIdx].id);
   }
 
   function toggleFullscreen(): void {
@@ -184,6 +207,16 @@ function bootstrap(): void {
   handleResize();
   activeScene.onEnter?.();
   hud.setActiveMode('mario', false);
+
+  xrRig.onChange(() => syncSceneXrMode());
+  xrRig.onAction((action) => {
+    if (action === 'next-mode') stepMode(1);
+    else if (action === 'prev-mode') stepMode(-1);
+    else if (action === 'toggle-screen') xrRig.togglePreferCinemaScreen();
+    else if (action === 'reset-tape') tapeState.reset();
+    else if (action === 'toggle-demo') demoSequencer.toggle();
+  });
+  void xrRig.checkSupport();
 
   // Forward OP-Z MIDI notes & CCs to active scene and XR stage
   midiBus.onNote((ev) => {
@@ -217,6 +250,7 @@ function bootstrap(): void {
 
     if (e.key === 'Escape') {
       fxState.resetAll();
+      tapeState.reset();
       midiBus.releaseAllVirtualNotes();
       heldKeyNotes.clear();
       return;
@@ -270,39 +304,64 @@ function bootstrap(): void {
   // Initialize Web MIDI API
   void midiBus.init();
 
-  // Render loop (compatible with WebXR)
+  // Render loop (compatible with WebXR VR + AR passthrough)
   let lastTime = performance.now();
-  const startTime = lastTime;
 
   renderer.setAnimationLoop(() => {
     const now = performance.now();
-    const dt = Math.min(0.1, (now - lastTime) / 1000);
-    const elapsed = (now - startTime) / 1000;
+    const rawDt = Math.min(0.1, (now - lastTime) / 1000);
     lastTime = now;
 
-    demoSequencer.update(dt);
-    fxState.update(dt);
-    activeScene.update(dt, elapsed);
+    demoSequencer.update(rawDt);
+    fxState.update(rawDt);
+    const { sceneDt, tapeElapsed, snapshot } = tapeState.update(rawDt);
+
+    activeScene.onTape?.(snapshot);
+    activeScene.update(sceneDt, tapeElapsed);
 
     if (renderer.xr.isPresenting) {
-      xrRig.update(dt);
-      const prevXr = renderer.xr.enabled;
-      renderer.xr.enabled = false;
-      pipeline.resize(xrRig.screenTarget.width, xrRig.screenTarget.height);
+      xrRig.update(rawDt);
+      const status = xrRig.getStatus();
+      const useNativeXr =
+        status.activeMode !== 'none' &&
+        Boolean(activeScene.supportsNativeXr) &&
+        !status.preferCinemaScreen;
+
+      if (useNativeXr) {
+        renderer.setRenderTarget(null);
+        renderer.setClearColor(0x000000, status.activeMode === 'ar' ? 0 : 1);
+        renderer.render(activeScene.scene, activeScene.camera);
+      } else {
+        const prevXr = renderer.xr.enabled;
+        renderer.xr.enabled = false;
+        renderer.setClearColor(0x000000, 1);
+        pipeline.resize(xrRig.screenTarget.width, xrRig.screenTarget.height);
+        pipeline.render(
+          activeScene.scene,
+          activeScene.camera,
+          fxState,
+          sceneDt,
+          tapeElapsed,
+          xrRig.screenTarget,
+          snapshot,
+        );
+        renderer.xr.enabled = prevXr;
+        renderer.setRenderTarget(null);
+        renderer.setClearColor(0x000000, status.activeMode === 'ar' ? 0 : 1);
+        renderer.render(xrRig.scene, xrFallbackCamera);
+      }
+    } else {
+      renderer.setClearColor(0x000000, 1);
+      pipeline.resize(renderWidth, renderHeight);
       pipeline.render(
         activeScene.scene,
         activeScene.camera,
         fxState,
-        dt,
-        elapsed,
-        xrRig.screenTarget,
+        sceneDt,
+        tapeElapsed,
+        null,
+        snapshot,
       );
-      renderer.xr.enabled = prevXr;
-      renderer.setRenderTarget(null);
-      renderer.render(xrRig.scene, xrFallbackCamera);
-    } else {
-      pipeline.resize(renderWidth, renderHeight);
-      pipeline.render(activeScene.scene, activeScene.camera, fxState, dt, elapsed, null);
     }
   });
 }

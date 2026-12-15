@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { FxState } from './FxState';
+import type { TapeSnapshot } from '../midi/types';
 import {
   createAnalogGlitchMaterial,
   createAsciiMaterial,
@@ -17,6 +18,7 @@ import {
   createMotionMaterial,
   createPhotomaticMaterial,
   createRampMaterial,
+  createTapeMaterial,
   createTubeMaterial,
   createVignetteMaterial,
 } from './shaders';
@@ -140,6 +142,7 @@ export class PostProcessPipeline {
   private asciiMat: THREE.ShaderMaterial;
   private halftoneMat: THREE.ShaderMaterial;
   private photomaticMat: THREE.ShaderMaterial;
+  private tapeMat: THREE.ShaderMaterial;
 
   constructor(renderer: THREE.WebGLRenderer, width: number, height: number) {
     this.renderer = renderer;
@@ -194,6 +197,7 @@ export class PostProcessPipeline {
     this.asciiMat = createAsciiMaterial();
     this.halftoneMat = createHalftoneMaterial();
     this.photomaticMat = createPhotomaticMaterial();
+    this.tapeMat = createTapeMaterial();
 
     const geom = new THREE.PlaneGeometry(2, 2);
     this.quadMesh = new THREE.Mesh(geom, this.copyMat);
@@ -249,8 +253,10 @@ export class PostProcessPipeline {
     dt: number,
     elapsed: number,
     outputTarget: THREE.WebGLRenderTarget | null = null,
+    tape?: TapeSnapshot,
   ): void {
     this.frameCount += 1;
+    const tapeActive = Boolean(tape && tape.alteration > 0.015);
 
     // Update stateful time-dependent shaders
     if (fx.analogGlitch.enabled) {
@@ -316,7 +322,7 @@ export class PostProcessPipeline {
     }
 
     // Fast path: no effects enabled and rendering directly to screen
-    if (!fx.hasAnyEnabled() && outputTarget === null) {
+    if (!fx.hasAnyEnabled() && !tapeActive && outputTarget === null) {
       this.motionSeeded = false;
       this.renderer.setRenderTarget(null);
       this.renderer.render(scene, camera);
@@ -566,6 +572,18 @@ export class PostProcessPipeline {
       swap();
     }
 
+    // Pass 15: OP-Z Tape track alteration
+    if (tapeActive && tape) {
+      this.tapeMat.uniforms.uTime.value = elapsed;
+      this.tapeMat.uniforms.uAmount.value = tape.alteration;
+      this.tapeMat.uniforms.uSpeed.value = tape.speed;
+      this.tapeMat.uniforms.uFilter.value = tape.filter;
+      this.tapeMat.uniforms.uResonance.value = tape.resonance;
+      this.tapeMat.uniforms.uLoop.value = tape.loopActive ? 1 : 0;
+      this.blit(readRT.texture, this.tapeMat, writeRT);
+      swap();
+    }
+
     // Final blit to output target (null = screen)
     this.blit(readRT.texture, this.copyMat, outputTarget);
   }
@@ -635,6 +653,7 @@ export class PostProcessPipeline {
     this.bayerTex.dispose();
     this.digitalNoiseTex.dispose();
     this.glitchDispTex.dispose();
+    this.tapeMat.dispose();
     this.quadMesh.geometry.dispose();
   }
 }

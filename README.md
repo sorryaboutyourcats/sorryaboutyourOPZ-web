@@ -21,11 +21,11 @@ Open `http://localhost:5173` in Brave/Chrome.
 | --- | --- | --- |
 | `1` | **Mario & The Gang** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
 | `2` | **sorryaboutyourwebcam** | Port of `Assets/webcam.unity` (`getUserMedia` camera feed + reactive test pattern) |
-| `3` | **3D Stage (OP-Z Walls)** | Extensible 8-row spring-reactive 3D pillar stage + WebXR starting point |
-| `4` | **Kira Polygraph** | Processing-inspired paper-and-ink generative geometry (homage to I Am Robot and Proud) |
-| `5` | **Pebble Pilgrims** | Minimalist 3D folk-tale march inspired by Eran Hilleli's OP-Z Videolab *Z-Land* |
-| `6` | **Tombola Vault** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber |
-| `7` | **Mycelium Loom** | Original 3D bioluminescent mycorrhizal silk network woven from OP-Z track conversations |
+| `3` | **3D Stage (OP-Z Walls)** | Extensible 8-row spring-reactive 3D pillar stage (Native VR & AR passthrough) |
+| `4` | **Kira Polygraph** | Processing-inspired paper-and-ink generative geometry (Ch 6 Lead + Ch 7 Arp dual-trace polygraph) |
+| `5` | **Catnip Brigade** | Low-poly cats marching in formation pushing mowers through catnip beds (EyeToys homage, Native VR & AR) |
+| `6` | **Tombola Vault** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber (Native VR & AR) |
+| `7` | **Bardo Crossing** | Psychedelic 360° afterlife crossing light tunnel & fractal iris portal (Native VR & AR) |
 
 ### Other Shortcuts
 - `Q W E R T Y U I` — Trigger OP-Z Track Channels **1–8**
@@ -34,7 +34,7 @@ Open `http://localhost:5173` in Brave/Chrome.
 - `Shift+Click` (or **Latch** button) — Hold/stack punch-in FX
 - `Space` — Start / Stop 124 BPM **Demo Groove**
 - `Tab` — Show / Hide HUD
-- `Esc` — Panic / Clear all active FX
+- `Esc` — Panic / Clear all active FX & reset Tape (`Ch 11`)
 
 ## OP-Z MIDI Mapping
 
@@ -44,21 +44,32 @@ Open `http://localhost:5173` in Brave/Chrome.
 - **Ch 3 (Perc)**: Lakitu
 - **Ch 4 (Sample)**: Link
 - **Ch 5 (Bass)**: Kirby
-- **Ch 6 (Lead)**: Mega Man
-- **Ch 7 (Arp)**: Chun Li
+- **Ch 6 (Lead)**: Mega Man (Kira Polygraph primary trace)
+- **Ch 7 (Arp)**: Chun Li (Kira Polygraph companion counterpoint trace)
 - **Ch 8 (Chord)**: Rabite
+
+### Tape Track (`Ch 11`)
+- **Notes (loop trigger)**: Holds micro-loop stutter around the active phrase while key is held
+- **CC 1 (Speed Coarse)** & **CC 2 (Speed Fine)** & **Pitch Bend (`0xE0`)**: Modulate playback speed, reverse/moonwalk direction, and tape stop freeze across all scenes + analog tape flutter shader pass
+- **CC 3 (Filter)** & **CC 4 (Resonance)**: Shape warm tape wow/flutter, saturation, and resonance haze
+- Virtual Tape test buttons (**Loop**, **0.5×**, **2.0×**, **Stop**, **Rev**, **Reset**) are built right into the HUD
 
 ### Punch-In FX (`Ch 13`, Notes `101–124`)
 - **Drum Bank (`101–112`)**: Binary A (`101`), Tube A (`102`), Bloom A (`103`), Degrade A (`104`), Digital Glitch A (`105`), ASCII (`106`), Ramp A (`107`), Analog Glitch A (`108`), Mirror A (`109`), Glitch (`110`), Motion + Hue A (`111`), Vignette A (`112`).
 - **Synth Bank (`113–124`)**: Binary B (`113`), Tube B (`114`), Bloom B (`115`), Degrade B (`116`), Digital Glitch B (`117`), Halftone (`118`), Ramp B (`119`), Analog Glitch B (`120`), Mirror B (`121`), Desaturation (`122`), Motion + Hue B (`123`), Vignette B (`124`, velocity-scaled).
 
+## VR & AR (Steam Frame & Meta Quest 3)
+- **Enter VR (`immersive-vr`)**: Renders native stereo 3D scenes directly around you (with Bardo Crossing surrounding you 360° and Catnip Brigade / Tombola Vault / 3D Stage in full spatial scale) or projects 2D scenes onto a curved WebXR cinema screen flanked by 8 OP-Z pillars.
+- **Enter AR (`immersive-ar`)**: Enables mixed-reality passthrough (`alpha: true`) so solid room walls/floors hide automatically, placing the cats pushing mowers, floating marble tombola, 3D walls, or dimensional Bardo portal directly into your physical room.
+- **XR: 3D / XR: Screen toggle**: Switch at any time between native stereo 3D and the spatial curved screen, or use VR/AR controller triggers/grips/thumbsticks (`Next`/`Prev` mode, `Squeeze`/`B` toggle screen, thumbstick click toggle Demo).
+
 ## Extending the Visualizer
 
 To add a new 2D, 3D, or WebXR scene:
-1. Implement [`VisualizerScene`](src/scenes/VisualizerScene.ts) in `src/scenes/` (see [`Stage3DScene`](src/scenes/Stage3DScene.ts) as a template).
+1. Implement [`VisualizerScene`](src/scenes/VisualizerScene.ts) in `src/scenes/` (see [`Stage3DScene`](src/scenes/Stage3DScene.ts) or [`CatnipBrigadeScene`](src/scenes/CatnipBrigadeScene.ts) as templates).
 2. Register the scene in [`src/main.ts`](src/main.ts).
 
-Any new scene automatically receives OP-Z MIDI events, all 14 post-processing passes, and WebXR cinema stage support.
+Any new scene automatically receives OP-Z MIDI events, Tape track modulation, all 15 post-processing passes, and WebXR VR/AR stage support.
 
 ## Credits
 - Original Unity visualizer & OP-Z MIDI mapping by [sorryaboutyourcats](https://github.com/sorryaboutyourcats/sorryaboutyourOPZ).

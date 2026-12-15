@@ -43,6 +43,13 @@ body,
   height: 100vh;
 }
 
+html.xr-ar-active,
+html.xr-ar-active body,
+html.xr-ar-active #app,
+html.xr-ar-active #stage-canvas {
+  background: transparent !important;
+}
+
 #hud-root {
   position: fixed;
   inset: 0;
@@ -506,6 +513,64 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 480px;
+}
+
+.tape-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(15, 18, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.tape-bar.altered {
+  border-color: rgba(251, 146, 60, 0.58);
+  background: rgba(54, 24, 14, 0.58);
+}
+
+.tape-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tape-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.tape-bar.altered .tape-badge {
+  background: var(--opz-coral);
+  color: #0b0d12;
+}
+
+.tape-event {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+.tape-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
 }
 
 .hidden {

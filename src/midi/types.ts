@@ -57,6 +57,29 @@ export interface MidiClockEvent {
   timestamp: number;
 }
 
+export interface MidiPitchBendEvent {
+  /** 1-indexed MIDI channel (1..16) */
+  channel: number;
+  /** Normalized pitch bend (-1..1, 0 = center) */
+  value: number;
+  source: MidiEventSource;
+  timestamp: number;
+}
+
+export interface TapeSnapshot {
+  active: boolean;
+  /** Effective playback speed multiplier (-1.5..2.2, 1.0 = normal, 0 = tape stop) */
+  speed: number;
+  loopActive: boolean;
+  loopLengthSec: number;
+  filter: number;
+  resonance: number;
+  /** 0..1 smoothed intensity of tape alteration from clean 1.0x */
+  alteration: number;
+  label: string;
+  lastEventText: string;
+}
+
 export interface MidiDeviceInfo {
   id: string;
   name: string;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent } from '../midi/types';
-import type { VisualizerScene } from './VisualizerScene';
+import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 
 const MARBLE_COUNT = 180;
 const DRUM_RADIUS = 4.0;
@@ -37,10 +37,13 @@ export class TombolaVaultScene implements VisualizerScene {
   readonly keyBinding = '6';
   readonly name = 'Tombola Vault';
   readonly description =
-    'Physics-driven marble tombola drum inside a Lidelsen-style OP-Z projection chamber';
+    'Physics-driven marble tombola drum inside a Lidelsen-style OP-Z projection chamber (VR/AR ready)';
+  readonly supportsNativeXr = true;
 
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
+  private readonly worldRoot = new THREE.Group();
+  private chamberMesh: THREE.Mesh;
 
   // Architectural chamber & Lidelsen ceiling projection
   private ribMat: THREE.MeshStandardMaterial;
@@ -77,7 +80,7 @@ export class TombolaVaultScene implements VisualizerScene {
   private baseColorObjs = MARBLE_PALETTE.map((hex) => new THREE.Color(hex));
   private tempColor = new THREE.Color();
 
-  // Collision spark pool (world space)
+  // Collision spark pool (worldRoot space)
   private sparkMesh: THREE.InstancedMesh;
   private sparkDummy = new THREE.Object3D();
   private sparks: SparkItem[] = [];
@@ -102,6 +105,8 @@ export class TombolaVaultScene implements VisualizerScene {
   private leadTargetAzimuth = 0;
   private leadAzimuth = 0;
   private leadHue = 0.06;
+  private xrMode: XrSessionMode = 'none';
+  private tapeSpeed = 1.0;
 
   private disposables: Array<{ dispose(): void }> = [];
 
@@ -120,7 +125,7 @@ export class TombolaVaultScene implements VisualizerScene {
     upLight.position.set(0, -4.5, 0);
     const rimLight = new THREE.DirectionalLight(0xff6b4a, 1.15);
     rimLight.position.set(-12, 6, -10);
-    this.scene.add(ambient, keyLight, upLight, rimLight);
+    this.worldRoot.add(ambient, keyLight, upLight, rimLight);
 
     // 1. Matte-graphite Swedish architectural cube chamber + edge ribs
     const chamberGeo = new THREE.BoxGeometry(28, 22, 28);
@@ -130,9 +135,9 @@ export class TombolaVaultScene implements VisualizerScene {
       metalness: 0.15,
       side: THREE.BackSide,
     });
-    const chamber = new THREE.Mesh(chamberGeo, chamberMat);
-    chamber.position.y = 4.5;
-    this.scene.add(chamber);
+    this.chamberMesh = new THREE.Mesh(chamberGeo, chamberMat);
+    this.chamberMesh.position.y = 4.5;
+    this.worldRoot.add(this.chamberMesh);
     this.disposables.push(chamberGeo, chamberMat);
 
     this.ribMat = new THREE.MeshStandardMaterial({
@@ -157,7 +162,7 @@ export class TombolaVaultScene implements VisualizerScene {
     for (const [cx, cz] of corners) {
       const p = new THREE.Mesh(pillarGeo, this.ribMat);
       p.position.set(cx, 4.5, cz);
-      this.scene.add(p);
+      this.worldRoot.add(p);
     }
 
     // 2. Projector plinth & floor sub-woofer rings
@@ -169,7 +174,7 @@ export class TombolaVaultScene implements VisualizerScene {
     });
     const plinth = new THREE.Mesh(plinthGeo, plinthMat);
     plinth.position.y = -6.0;
-    this.scene.add(plinth);
+    this.worldRoot.add(plinth);
     this.disposables.push(plinthGeo, plinthMat);
 
     this.floorSubMat = new THREE.MeshBasicMaterial({
@@ -184,7 +189,7 @@ export class TombolaVaultScene implements VisualizerScene {
       rGeo.rotateX(-Math.PI / 2);
       const rMesh = new THREE.Mesh(rGeo, this.floorSubMat);
       rMesh.position.y = -6.42;
-      this.scene.add(rMesh);
+      this.worldRoot.add(rMesh);
       this.floorSubRings.push(rMesh);
       this.disposables.push(rGeo);
     }
@@ -201,7 +206,7 @@ export class TombolaVaultScene implements VisualizerScene {
     });
     this.smokeConeMesh = new THREE.Mesh(coneGeo, this.smokeConeMat);
     this.smokeConeMesh.position.y = 4.4;
-    this.scene.add(this.smokeConeMesh);
+    this.worldRoot.add(this.smokeConeMesh);
     this.disposables.push(coneGeo, this.smokeConeMat);
 
     // 3. Lidelsen overhead ceiling projection rings, wash & radial ticks
@@ -217,7 +222,7 @@ export class TombolaVaultScene implements VisualizerScene {
     washGeo.rotateX(Math.PI / 2);
     const washMesh = new THREE.Mesh(washGeo, this.ceilingWashMat);
     washMesh.position.y = 15.42;
-    this.scene.add(washMesh);
+    this.worldRoot.add(washMesh);
     this.disposables.push(this.ceilingWashMat, washGeo);
 
     for (let i = 0; i < 4; i++) {
@@ -232,7 +237,7 @@ export class TombolaVaultScene implements VisualizerScene {
       });
       const mesh = new THREE.Mesh(ringGeo, mat);
       mesh.position.y = 15.38 - i * 0.02;
-      this.scene.add(mesh);
+      this.worldRoot.add(mesh);
       this.ceilingRings.push({ mesh, mat });
       this.disposables.push(ringGeo, mat);
     }
@@ -250,7 +255,7 @@ export class TombolaVaultScene implements VisualizerScene {
       const a = (i / CEILING_TICKS) * Math.PI * 2;
       tick.position.set(Math.cos(a) * 10.2, 15.36, Math.sin(a) * 10.2);
       tick.rotation.y = -a + Math.PI / 2;
-      this.scene.add(tick);
+      this.worldRoot.add(tick);
       this.ceilingTicks.push(tick);
     }
 
@@ -267,12 +272,12 @@ export class TombolaVaultScene implements VisualizerScene {
     const beamArc = new THREE.Mesh(beamArcGeo, this.leadBeamMat);
     beamArc.position.y = 15.34;
     this.leadBeamGroup.add(beamArc);
-    this.scene.add(this.leadBeamGroup);
+    this.worldRoot.add(this.leadBeamGroup);
     this.disposables.push(beamArcGeo, this.leadBeamMat);
 
     // 4. Central Virtual Tombola Drum + 6 internal lifter baffles + 3 gimbal rings
     this.drumGroup.position.set(0, 0.7, 0);
-    this.scene.add(this.drumGroup);
+    this.worldRoot.add(this.drumGroup);
 
     const drumCylGeo = new THREE.CylinderGeometry(
       DRUM_RADIUS,
@@ -352,7 +357,7 @@ export class TombolaVaultScene implements VisualizerScene {
       const gMesh = new THREE.Mesh(gGeo, gMat);
       gMesh.position.copy(this.drumGroup.position);
       gMesh.rotation.copy(this.gimbalTargetRot[g]);
-      this.scene.add(gMesh);
+      this.worldRoot.add(gMesh);
       this.gimbalRings.push(gMesh);
       this.disposables.push(gGeo, gMat);
     }
@@ -371,7 +376,7 @@ export class TombolaVaultScene implements VisualizerScene {
 
     this.initMarbles();
 
-    // 6. Collision spark pool (world space)
+    // 6. Collision spark pool (worldRoot space)
     const sparkGeo = new THREE.OctahedronGeometry(0.11, 0);
     const sparkMat = new THREE.MeshBasicMaterial({
       color: 0xfef08a,
@@ -381,7 +386,7 @@ export class TombolaVaultScene implements VisualizerScene {
     });
     this.sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARK_COUNT);
     this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.scene.add(this.sparkMesh);
+    this.worldRoot.add(this.sparkMesh);
     this.disposables.push(sparkGeo, sparkMat);
 
     for (let i = 0; i < SPARK_COUNT; i++) {
@@ -401,6 +406,8 @@ export class TombolaVaultScene implements VisualizerScene {
       this.sparkDummy.updateMatrix();
       this.sparkMesh.setMatrixAt(i, this.sparkDummy.matrix);
     }
+
+    this.scene.add(this.worldRoot);
   }
 
   private initMarbles(): void {
@@ -558,77 +565,111 @@ export class TombolaVaultScene implements VisualizerScene {
     }
   }
 
+  setXrMode(mode: XrSessionMode): void {
+    this.xrMode = mode;
+    if (mode === 'ar') {
+      this.scene.background = null;
+      this.scene.fog = null;
+      this.chamberMesh.visible = false;
+      this.worldRoot.scale.setScalar(0.2);
+      this.worldRoot.position.set(0, 1.35, -2.5);
+    } else if (mode === 'vr') {
+      this.scene.background = new THREE.Color(0x080a0f);
+      this.scene.fog = new THREE.FogExp2(0x080a0f, 0.024);
+      this.chamberMesh.visible = true;
+      this.worldRoot.scale.setScalar(0.32);
+      this.worldRoot.position.set(0, 1.25, -3.2);
+    } else {
+      this.scene.background = new THREE.Color(0x080a0f);
+      this.scene.fog = new THREE.FogExp2(0x080a0f, 0.018);
+      this.chamberMesh.visible = true;
+      this.worldRoot.scale.setScalar(1);
+      this.worldRoot.position.set(0, 0, 0);
+    }
+  }
+
+  onTape(tape: TapeSnapshot): void {
+    this.tapeSpeed = tape.speed;
+  }
+
   update(dt: number, elapsed: number): void {
-    const safeDt = Math.min(0.033, Math.max(0.001, dt));
+    const clampedDt = Math.min(0.033, Math.max(0, dt));
+    const dirSign = Math.abs(this.tapeSpeed) < 0.02 ? 0 : Math.sign(this.tapeSpeed);
+    const frozen = clampedDt < 0.0001 || dirSign === 0;
 
-    // Drum spin
-    this.drumExtraSpin *= Math.exp(-3.4 * safeDt);
-    const angularVel = this.drumBaseSpin * this.spinDirection + this.drumExtraSpin;
-    this.drumAngle += angularVel * safeDt;
-    this.drumGroup.rotation.z = this.drumAngle;
+    if (!frozen) {
+      // Drum spin
+      this.drumExtraSpin *= Math.exp(-3.4 * clampedDt);
+      const angularVel =
+        this.drumBaseSpin * this.spinDirection * dirSign + this.drumExtraSpin * dirSign;
+      this.drumAngle += angularVel * clampedDt;
+      this.drumGroup.rotation.z = this.drumAngle;
 
-    // Gimbal ring smooth orientation
-    for (let g = 0; g < 3; g++) {
-      const ring = this.gimbalRings[g];
-      const tgt = this.gimbalTargetRot[g];
-      ring.rotation.x += (tgt.x - ring.rotation.x) * Math.min(1, safeDt * 3.5);
-      ring.rotation.y += (tgt.y + elapsed * (0.18 + g * 0.09) - ring.rotation.y) * Math.min(1, safeDt * 2.5);
-      ring.rotation.z += (tgt.z - ring.rotation.z) * Math.min(1, safeDt * 3.5);
-    }
-
-    // Physics substeps (2x)
-    const subDt = safeDt * 0.5;
-    this.stepMarblePhysics(subDt);
-    this.stepMarblePhysics(subDt);
-
-    // Decay marble flash & update colors/matrices
-    let colorDirty = false;
-    for (let i = 0; i < MARBLE_COUNT; i++) {
-      if (this.marbleFlash[i] > 0) {
-        this.marbleFlash[i] = Math.max(0, this.marbleFlash[i] - safeDt * 2.4);
-        const base = this.baseColorObjs[this.colorGroup[i]];
-        this.tempColor.copy(base).lerp(this.baseColorObjs[6], this.marbleFlash[i] * 0.85);
-        this.marbleMesh.setColorAt(i, this.tempColor);
-        colorDirty = true;
+      // Gimbal ring smooth orientation
+      for (let g = 0; g < 3; g++) {
+        const ring = this.gimbalRings[g];
+        const tgt = this.gimbalTargetRot[g];
+        ring.rotation.x += (tgt.x - ring.rotation.x) * Math.min(1, clampedDt * 3.5);
+        ring.rotation.y +=
+          (tgt.y + elapsed * (0.18 + g * 0.09) - ring.rotation.y) * Math.min(1, clampedDt * 2.5);
+        ring.rotation.z += (tgt.z - ring.rotation.z) * Math.min(1, clampedDt * 3.5);
       }
+
+      // Physics substeps (2x, strictly positive dt)
+      const subDt = clampedDt * 0.5;
+      this.stepMarblePhysics(subDt);
+      this.stepMarblePhysics(subDt);
+
+      // Decay marble flash & update colors
+      let colorDirty = false;
+      for (let i = 0; i < MARBLE_COUNT; i++) {
+        if (this.marbleFlash[i] > 0) {
+          this.marbleFlash[i] = Math.max(0, this.marbleFlash[i] - clampedDt * 2.4);
+          const base = this.baseColorObjs[this.colorGroup[i]];
+          this.tempColor.copy(base).lerp(this.baseColorObjs[6], this.marbleFlash[i] * 0.85);
+          this.marbleMesh.setColorAt(i, this.tempColor);
+          colorDirty = true;
+        }
+      }
+      if (colorDirty && this.marbleMesh.instanceColor) {
+        this.marbleMesh.instanceColor.needsUpdate = true;
+      }
+
+      // Update sparks
+      for (let i = 0; i < SPARK_COUNT; i++) {
+        const s = this.sparks[i];
+        if (!s.active) continue;
+        s.life += clampedDt;
+        if (s.life >= s.maxLife) {
+          s.active = false;
+          this.sparkDummy.position.set(0, -30, 0);
+          this.sparkDummy.scale.setScalar(0.001);
+        } else {
+          s.vy -= 6.0 * clampedDt;
+          s.x += s.vx * clampedDt;
+          s.y += s.vy * clampedDt;
+          s.z += s.vz * clampedDt;
+          const fade = 1 - s.life / s.maxLife;
+          this.sparkDummy.position.set(s.x, s.y, s.z);
+          this.sparkDummy.scale.setScalar(0.5 + fade * 1.1);
+          this.sparkDummy.rotation.set(elapsed * 8 + i, elapsed * 5, 0);
+        }
+        this.sparkDummy.updateMatrix();
+        this.sparkMesh.setMatrixAt(i, this.sparkDummy.matrix);
+      }
+      this.sparkMesh.instanceMatrix.needsUpdate = true;
+
+      // Chamber & Lidelsen projection lighting
+      this.ribStrobe = Math.max(0, this.ribStrobe - clampedDt * 5.2);
+      this.bassPulse = Math.max(0, this.bassPulse - clampedDt * 2.8);
+      this.tickFlash = Math.max(0, this.tickFlash - clampedDt * 3.8);
+      this.conePulse = Math.max(0, this.conePulse - clampedDt * 3.2);
+
+      this.currentHue += (this.targetHue - this.currentHue) * Math.min(1, clampedDt * 2.5);
+      this.leadAzimuth += (this.leadTargetAzimuth - this.leadAzimuth) * Math.min(1, clampedDt * 8.0);
     }
-    if (colorDirty && this.marbleMesh.instanceColor) {
-      this.marbleMesh.instanceColor.needsUpdate = true;
-    }
+
     this.syncMarbleMatrices();
-
-    // Update sparks
-    for (let i = 0; i < SPARK_COUNT; i++) {
-      const s = this.sparks[i];
-      if (!s.active) continue;
-      s.life += safeDt;
-      if (s.life >= s.maxLife) {
-        s.active = false;
-        this.sparkDummy.position.set(0, -30, 0);
-        this.sparkDummy.scale.setScalar(0.001);
-      } else {
-        s.vy -= 6.0 * safeDt;
-        s.x += s.vx * safeDt;
-        s.y += s.vy * safeDt;
-        s.z += s.vz * safeDt;
-        const fade = 1 - s.life / s.maxLife;
-        this.sparkDummy.position.set(s.x, s.y, s.z);
-        this.sparkDummy.scale.setScalar(0.5 + fade * 1.1);
-        this.sparkDummy.rotation.set(elapsed * 8 + i, elapsed * 5, 0);
-      }
-      this.sparkDummy.updateMatrix();
-      this.sparkMesh.setMatrixAt(i, this.sparkDummy.matrix);
-    }
-    this.sparkMesh.instanceMatrix.needsUpdate = true;
-
-    // Chamber & Lidelsen projection lighting
-    this.ribStrobe = Math.max(0, this.ribStrobe - safeDt * 5.2);
-    this.bassPulse = Math.max(0, this.bassPulse - safeDt * 2.8);
-    this.tickFlash = Math.max(0, this.tickFlash - safeDt * 3.8);
-    this.conePulse = Math.max(0, this.conePulse - safeDt * 3.2);
-
-    this.currentHue += (this.targetHue - this.currentHue) * Math.min(1, safeDt * 2.5);
-    this.leadAzimuth += (this.leadTargetAzimuth - this.leadAzimuth) * Math.min(1, safeDt * 8.0);
 
     this.ribMat.emissiveIntensity = 0.06 + this.ribStrobe * 1.6;
     this.drumWireMat.opacity = 0.2 + this.bassPulse * 0.42;
@@ -665,15 +706,17 @@ export class TombolaVaultScene implements VisualizerScene {
     this.leadBeamMat.color.setHSL(this.leadHue, 0.9, 0.6);
     this.leadBeamMat.opacity = (0.35 + this.conePulse * 0.45) * this.beamIntensity;
 
-    // Orbiting camera
-    const orbit = elapsed * this.camOrbitSpeed;
-    const dist = 14.8 * this.camDistScale;
-    this.camera.position.set(
-      Math.sin(orbit) * dist,
-      2.6 + Math.sin(elapsed * 0.32) * 2.2,
-      Math.cos(orbit) * dist,
-    );
-    this.camera.lookAt(0, 1.4, 0);
+    if (this.xrMode === 'none') {
+      // Orbiting camera on desktop
+      const orbit = elapsed * this.camOrbitSpeed;
+      const dist = 14.8 * this.camDistScale;
+      this.camera.position.set(
+        Math.sin(orbit) * dist,
+        2.6 + Math.sin(elapsed * 0.32) * 2.2,
+        Math.cos(orbit) * dist,
+      );
+      this.camera.lookAt(0, 1.4, 0);
+    }
   }
 
   private stepMarblePhysics(dt: number): void {

@@ -79,6 +79,7 @@ export const OPZ_TRACK_MAP: readonly OpzTrackMapping[] = [
   },
 ] as const;
 
+export const TAPE_CHANNEL = 11;
 export const PUNCH_IN_CHANNEL = 13;
 
 export type PunchInParams = {

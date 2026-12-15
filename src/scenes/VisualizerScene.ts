@@ -1,14 +1,16 @@
 import type * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent } from '../midi/types';
+import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
 
 export type VisualizerModeId =
   | 'mario'
   | 'webcam'
   | 'stage3d'
   | 'kirapolygraph'
-  | 'pebblepilgrims'
+  | 'catnipbrigade'
   | 'tombolavault'
-  | 'myceliumloom';
+  | 'bardocrossing';
+
+export type XrSessionMode = 'none' | 'vr' | 'ar';
 
 export interface VisualizerScene {
   readonly id: VisualizerModeId;
@@ -17,12 +19,15 @@ export interface VisualizerScene {
   readonly description: string;
   readonly scene: THREE.Scene;
   readonly camera: THREE.Camera;
+  readonly supportsNativeXr?: boolean;
 
   onEnter?(): void;
   onExit?(): void;
   onResize(width: number, height: number): void;
   onNote(event: MidiNoteEvent): void;
   onCC?(event: MidiCCEvent): void;
+  onTape?(tape: TapeSnapshot): void;
+  setXrMode?(mode: XrSessionMode): void;
   update(dt: number, elapsed: number): void;
   dispose(): void;
 }

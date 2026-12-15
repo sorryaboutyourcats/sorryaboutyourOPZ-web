@@ -1,164 +1,391 @@
 import * as THREE from 'three';
 import { OPZ_TRACK_MAP } from '../midi/opzMapping';
 import type { MidiNoteEvent } from '../midi/types';
+import type { XrSessionMode } from '../scenes/VisualizerScene';
+
+export type XrAction =
+  | 'next-mode'
+  | 'prev-mode'
+  | 'toggle-screen'
+  | 'reset-tape'
+  | 'toggle-demo';
+
+export interface XrStatus {
+  vrSupported: boolean;
+  arSupported: boolean;
+  activeMode: XrSessionMode;
+  preferCinemaScreen: boolean;
+}
 
 export class XrStageRig {
   readonly scene = new THREE.Scene();
   readonly screenTarget: THREE.WebGLRenderTarget;
 
-  private screenMesh: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
-  private pillars: THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>[] = [];
-  private pillarEnergy = new Float32Array(8);
-  private supported = false;
-  private listeners = new Set<(supported: boolean, presenting: boolean) => void>();
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly screenMesh: THREE.Mesh;
+  private readonly vrBackdropGroup = new THREE.Group();
+  private readonly floorRingMat: THREE.MeshBasicMaterial;
+  private readonly pillars: THREE.Mesh[] = [];
+  private readonly pillarEnergy = new Float32Array(8);
+  private readonly controllerHandedness = new Map<number, XRHandedness>();
+  private readonly prevButtonPressed = new Map<number, boolean[]>();
+  private readonly stickCooldown = new Map<number, number>();
 
-  private renderer: THREE.WebGLRenderer;
+  private vrSupported = false;
+  private arSupported = false;
+  private activeMode: XrSessionMode = 'none';
+  private preferCinemaScreen = false;
+  private activeSession: XRSession | null = null;
+  private sessionStarting = false;
+
+  private readonly statusListeners = new Set<(status: XrStatus) => void>();
+  private readonly actionListeners = new Set<(action: XrAction) => void>();
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.renderer = renderer;
-    this.scene.background = new THREE.Color(0x050608);
+    this.renderer.xr.enabled = true;
+    this.renderer.xr.setReferenceSpaceType('local-floor');
 
     this.screenTarget = new THREE.WebGLRenderTarget(1920, 1080, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
+      depthBuffer: true,
+      stencilBuffer: false,
     });
+    this.screenTarget.texture.colorSpace = THREE.SRGBColorSpace;
 
-    // Wide curved cinema screen in front of the user
-    const radius = 3.6;
-    const arc = Math.PI * 0.52;
-    const height = 2.65;
-    const geom = new THREE.CylinderGeometry(
-      radius,
-      radius,
-      height,
-      48,
-      1,
-      true,
-      Math.PI - arc / 2,
-      arc,
-    );
-    // Flip normals inward toward viewer at origin
-    geom.scale(-1, 1, 1);
-    const mat = new THREE.MeshBasicMaterial({
-      map: this.screenTarget.texture,
+    // VR backdrop dome & opaque floor (hidden automatically in AR passthrough)
+    this.scene.background = new THREE.Color(0x05060c);
+
+    const floorGeo = new THREE.CircleGeometry(9, 64);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMat = new THREE.MeshBasicMaterial({
+      color: 0x090b15,
+      transparent: true,
+      opacity: 0.96,
     });
-    this.screenMesh = new THREE.Mesh(geom, mat);
-    this.screenMesh.position.set(0, 1.65, 0);
-    this.scene.add(this.screenMesh);
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.position.y = 0;
+    this.vrBackdropGroup.add(floorMesh);
 
-    // Subtle 3D OP-Z track pillars flanking the cinema stage
-    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
-    this.scene.add(ambient);
-    const light = new THREE.DirectionalLight(0xffffff, 1.4);
-    light.position.set(2, 5, 3);
-    this.scene.add(light);
+    const grid = new THREE.GridHelper(16, 32, 0x2a3358, 0x15192d);
+    grid.position.y = 0.005;
+    this.vrBackdropGroup.add(grid);
+    this.scene.add(this.vrBackdropGroup);
 
-    const floorRing = new THREE.Mesh(
-      new THREE.RingGeometry(2.2, 4.2, 64),
-      new THREE.MeshBasicMaterial({
-        color: 0x161922,
-        side: THREE.DoubleSide,
-      }),
-    );
-    floorRing.rotation.x = -Math.PI / 2;
+    // Subtle spatial horizon ring stays visible in both VR and AR passthrough
+    const ringGeo = new THREE.RingGeometry(1.9, 1.96, 64);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.floorRingMat = new THREE.MeshBasicMaterial({
+      color: 0x5eead4,
+      transparent: true,
+      opacity: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const floorRing = new THREE.Mesh(ringGeo, this.floorRingMat);
     floorRing.position.y = 0.01;
     this.scene.add(floorRing);
 
-    const boxGeom = new THREE.BoxGeometry(0.18, 1, 0.18);
+    // Curved cinema screen (flip X so u=0 is left -X and u=1 is right +X from origin)
+    const screenGeo = new THREE.CylinderGeometry(3.8, 3.8, 2.35, 64, 1, true, Math.PI - 0.72, 1.44);
+    screenGeo.scale(-1, 1, 1);
+    const screenMat = new THREE.MeshBasicMaterial({
+      map: this.screenTarget.texture,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.screenMesh = new THREE.Mesh(screenGeo, screenMat);
+    this.screenMesh.position.set(0, 1.65, 0);
+    this.scene.add(this.screenMesh);
+
+    // 8 OP-Z track pillars flanking the screen in an arc
+    const pillarGeo = new THREE.BoxGeometry(0.14, 2.4, 0.14);
     for (let i = 0; i < 8; i++) {
       const track = OPZ_TRACK_MAP[i];
-      const pMat = new THREE.MeshStandardMaterial({
-        color: track.accentHex,
-        emissive: track.accentHex,
-        emissiveIntensity: 0.3,
-        roughness: 0.4,
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(track.accentHex),
+        transparent: true,
+        opacity: 0.48,
       });
-      const pillar = new THREE.Mesh(boxGeom, pMat);
-      const t = (i - 3.5) / 3.5;
-      const theta = -Math.PI / 2 + t * 0.95;
-      const dist = 3.95;
-      pillar.position.set(Math.cos(theta) * dist, 0.25, Math.sin(theta) * dist);
+      const pillar = new THREE.Mesh(pillarGeo, mat);
+      const angle = Math.PI + (i - 3.5) * 0.25;
+      const radius = 4.35;
+      pillar.position.set(-Math.sin(angle) * radius, 1.2, Math.cos(angle) * radius);
+      pillar.lookAt(0, 1.2, 0);
       this.scene.add(pillar);
       this.pillars.push(pillar);
     }
 
-    this.checkSupport();
+    this.setupControllers();
   }
 
-  private async checkSupport(): Promise<void> {
-    if (typeof navigator !== 'undefined' && 'xr' in navigator && navigator.xr) {
-      try {
-        this.supported = await navigator.xr.isSessionSupported('immersive-vr');
-      } catch {
-        this.supported = false;
-      }
-    } else {
-      this.supported = false;
+  private setupControllers(): void {
+    const rayGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, -2.5),
+    ]);
+
+    for (const index of [0, 1]) {
+      const controller = this.renderer.xr.getController(index);
+      const rayMat = new THREE.LineBasicMaterial({
+        color: index === 0 ? 0x5eead4 : 0xf472b6,
+        transparent: true,
+        opacity: 0.45,
+      });
+      controller.add(new THREE.Line(rayGeo, rayMat));
+      this.scene.add(controller);
+
+      controller.addEventListener('connected', (event) => {
+        const xrSource = (event as { data?: XRInputSource }).data;
+        if (xrSource) {
+          this.controllerHandedness.set(index, xrSource.handedness);
+        }
+      });
+
+      controller.addEventListener('disconnected', () => {
+        this.controllerHandedness.delete(index);
+        this.prevButtonPressed.delete(index);
+        this.stickCooldown.delete(index);
+      });
+
+      controller.addEventListener('selectstart', () => {
+        const handedness = this.controllerHandedness.get(index);
+        this.emitAction(handedness === 'left' ? 'prev-mode' : 'next-mode');
+      });
+
+      controller.addEventListener('squeezestart', () => {
+        this.emitAction('toggle-screen');
+      });
     }
+  }
+
+  async checkSupport(): Promise<void> {
+    if (!('xr' in navigator) || !navigator.xr) {
+      this.vrSupported = false;
+      this.arSupported = false;
+      this.notify();
+      return;
+    }
+
+    const [vrOk, arOk] = await Promise.all([
+      navigator.xr.isSessionSupported('immersive-vr').catch(() => false),
+      navigator.xr.isSessionSupported('immersive-ar').catch(() => false),
+    ]);
+    this.vrSupported = vrOk;
+    this.arSupported = arOk;
     this.notify();
   }
 
   isSupported(): boolean {
-    return this.supported;
+    return this.vrSupported || this.arSupported;
   }
 
   isPresenting(): boolean {
-    return this.renderer.xr.isPresenting;
+    return this.activeMode !== 'none';
+  }
+
+  getActiveMode(): XrSessionMode {
+    return this.activeMode;
+  }
+
+  isPreferCinemaScreen(): boolean {
+    return this.preferCinemaScreen;
+  }
+
+  togglePreferCinemaScreen(): boolean {
+    this.preferCinemaScreen = !this.preferCinemaScreen;
+    this.notify();
+    return this.preferCinemaScreen;
+  }
+
+  getStatus(): XrStatus {
+    return {
+      vrSupported: this.vrSupported,
+      arSupported: this.arSupported,
+      activeMode: this.activeMode,
+      preferCinemaScreen: this.preferCinemaScreen,
+    };
+  }
+
+  async toggleVR(): Promise<void> {
+    if (this.activeMode === 'vr') {
+      await this.endSession();
+      return;
+    }
+    await this.startSession('vr');
+  }
+
+  async toggleAR(): Promise<void> {
+    if (this.activeMode === 'ar') {
+      await this.endSession();
+      return;
+    }
+    await this.startSession('ar');
   }
 
   async toggleXR(): Promise<void> {
-    const current = this.renderer.xr.getSession();
-    if (current) {
-      await current.end();
-      this.notify();
+    if (this.activeMode !== 'none') {
+      await this.endSession();
       return;
     }
-    if (!navigator.xr) return;
-    const session = await navigator.xr.requestSession('immersive-vr', {
-      optionalFeatures: ['local-floor', 'bounded-floor'],
-    });
-    session.addEventListener('end', () => this.notify());
-    await this.renderer.xr.setSession(session);
-    this.notify();
+    await this.startSession(this.vrSupported ? 'vr' : 'ar');
+  }
+
+  async endSession(): Promise<void> {
+    if (this.activeSession) {
+      await this.activeSession.end().catch(() => {});
+    }
+  }
+
+  private async startSession(mode: 'vr' | 'ar'): Promise<void> {
+    if (this.sessionStarting || !navigator.xr) return;
+    if (mode === 'vr' && !this.vrSupported) return;
+    if (mode === 'ar' && !this.arSupported) return;
+
+    this.sessionStarting = true;
+    try {
+      if (this.activeSession) {
+        await this.activeSession.end().catch(() => {});
+      }
+
+      const sessionType: XRSessionMode = mode === 'ar' ? 'immersive-ar' : 'immersive-vr';
+      const optionalFeatures =
+        mode === 'ar'
+          ? ['local-floor', 'bounded-floor', 'hand-tracking', 'hit-test', 'layers']
+          : ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'];
+
+      const session = await navigator.xr.requestSession(sessionType, {
+        optionalFeatures,
+      });
+
+      this.activeSession = session;
+      this.activeMode = mode;
+      this.applyVisualMode(mode);
+
+      session.addEventListener('end', () => {
+        if (this.activeSession === session) {
+          this.activeSession = null;
+          this.activeMode = 'none';
+          this.applyVisualMode('none');
+          this.prevButtonPressed.clear();
+          this.stickCooldown.clear();
+          this.notify();
+        }
+      });
+
+      await this.renderer.xr.setSession(session);
+      this.notify();
+    } finally {
+      this.sessionStarting = false;
+    }
+  }
+
+  private applyVisualMode(mode: XrSessionMode): void {
+    const isAr = mode === 'ar';
+    document.documentElement.classList.toggle('xr-ar-active', isAr);
+    this.renderer.setClearColor(0x000000, isAr ? 0 : 1);
+    this.scene.background = isAr ? null : new THREE.Color(0x05060c);
+    this.vrBackdropGroup.visible = !isAr;
+    this.floorRingMat.opacity = isAr ? 0.24 : 0.38;
   }
 
   onNote(event: MidiNoteEvent): void {
-    if (event.type === 'noteon' && event.channel >= 1 && event.channel <= 8) {
-      this.pillarEnergy[event.channel - 1] = 0.6 + event.velocity * 0.8;
+    if (event.type !== 'noteon') return;
+    if (event.channel >= 1 && event.channel <= 8) {
+      const idx = event.channel - 1;
+      this.pillarEnergy[idx] = Math.max(
+        this.pillarEnergy[idx],
+        0.35 + event.velocity * 0.65,
+      );
     }
   }
 
   update(dt: number): void {
-    for (let i = 0; i < 8; i++) {
-      this.pillarEnergy[i] = Math.max(0, this.pillarEnergy[i] - dt * 2.8);
-      const h = 0.35 + this.pillarEnergy[i] * 1.1;
-      const p = this.pillars[i];
-      p.scale.y = h;
-      p.position.y = h * 0.5;
-      p.material.emissiveIntensity = 0.25 + this.pillarEnergy[i] * 1.4;
+    for (let i = 0; i < this.pillars.length; i++) {
+      this.pillarEnergy[i] = Math.max(0, this.pillarEnergy[i] - dt * 2.4);
+      const scaleY = 0.55 + this.pillarEnergy[i] * 1.15;
+      this.pillars[i].scale.y = scaleY;
+      this.pillars[i].position.y = scaleY * 1.2;
+      const mat = this.pillars[i].material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.28 + this.pillarEnergy[i] * 0.68;
+    }
+
+    this.pollGamepads(dt);
+  }
+
+  private pollGamepads(dt: number): void {
+    const session = this.activeSession;
+    if (!session) return;
+
+    const sources = session.inputSources;
+    for (let i = 0; i < sources.length; i++) {
+      const source = sources[i];
+      const gp = source.gamepad;
+      if (!gp) continue;
+
+      const prev = this.prevButtonPressed.get(i) ?? [];
+      const next: boolean[] = [];
+
+      for (let b = 0; b < gp.buttons.length; b++) {
+        const pressed = Boolean(gp.buttons[b]?.pressed);
+        next[b] = pressed;
+        if (pressed && !prev[b]) {
+          // Standard xr-standard gamepad mapping on Quest 3 & Steam Frame:
+          // 3 = thumbstick click, 4 = A/X, 5 = B/Y
+          if (b === 4) {
+            this.emitAction(source.handedness === 'left' ? 'prev-mode' : 'next-mode');
+          } else if (b === 5) {
+            this.emitAction(source.handedness === 'left' ? 'reset-tape' : 'toggle-screen');
+          } else if (b === 3) {
+            this.emitAction('toggle-demo');
+          }
+        }
+      }
+      this.prevButtonPressed.set(i, next);
+
+      let cooldown = Math.max(0, (this.stickCooldown.get(i) ?? 0) - dt);
+      const axisX = gp.axes.length >= 3 ? gp.axes[2] : 0;
+      if (cooldown <= 0 && Math.abs(axisX) > 0.78) {
+        this.emitAction(axisX > 0 ? 'next-mode' : 'prev-mode');
+        cooldown = 0.42;
+      }
+      this.stickCooldown.set(i, cooldown);
     }
   }
 
-  onChange(listener: (supported: boolean, presenting: boolean) => void): () => void {
-    this.listeners.add(listener);
-    listener(this.supported, this.isPresenting());
-    return () => this.listeners.delete(listener);
+  onChange(listener: (status: XrStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    listener(this.getStatus());
+    return () => this.statusListeners.delete(listener);
+  }
+
+  onAction(listener: (action: XrAction) => void): () => void {
+    this.actionListeners.add(listener);
+    return () => this.actionListeners.delete(listener);
+  }
+
+  private emitAction(action: XrAction): void {
+    this.actionListeners.forEach((listener) => listener(action));
   }
 
   private notify(): void {
-    const presenting = this.isPresenting();
-    for (const l of this.listeners) l(this.supported, presenting);
+    const status = this.getStatus();
+    this.statusListeners.forEach((listener) => listener(status));
   }
 
   dispose(): void {
+    document.documentElement.classList.remove('xr-ar-active');
+    this.renderer.setClearColor(0x000000, 1);
     this.screenTarget.dispose();
     this.screenMesh.geometry.dispose();
-    this.screenMesh.material.dispose();
+    (this.screenMesh.material as THREE.Material).dispose();
+    this.floorRingMat.dispose();
     this.pillars.forEach((p) => {
       p.geometry.dispose();
-      p.material.dispose();
+      (p.material as THREE.Material).dispose();
     });
-    this.listeners.clear();
+    this.statusListeners.clear();
+    this.actionListeners.clear();
   }
 }

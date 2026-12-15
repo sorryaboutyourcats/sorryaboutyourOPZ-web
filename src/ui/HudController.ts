@@ -6,12 +6,20 @@ import {
   OPZ_TRACK_MAP,
   PUNCH_IN_BY_NOTE,
   PUNCH_IN_CHANNEL,
+  TAPE_CHANNEL,
   TRACK_BY_CHANNEL,
 } from '../midi/opzMapping';
-import type { MidiAccessStatus, MidiDeviceInfo, MidiNoteEvent, PunchInBank } from '../midi/types';
+import type { TapePreset, TapeState } from '../midi/TapeState';
+import type {
+  MidiAccessStatus,
+  MidiDeviceInfo,
+  MidiNoteEvent,
+  PunchInBank,
+  TapeSnapshot,
+} from '../midi/types';
 import type { VisualizerModeId } from '../scenes/VisualizerScene';
 import type { WebcamScene } from '../scenes/WebcamScene';
-import type { XrStageRig } from '../xr/XrStageRig';
+import type { XrStageRig, XrStatus } from '../xr/XrStageRig';
 
 export interface ModeMeta {
   id: VisualizerModeId;
@@ -30,6 +38,7 @@ export class HudController {
   private root: HTMLElement;
   private midiBus: OpzMidiBus;
   private fxState: FxState;
+  private tapeState: TapeState;
   private demo: DemoSequencer;
   private webcamScene: WebcamScene;
   private xrRig: XrStageRig;
@@ -50,10 +59,17 @@ export class HudController {
   private demoBtn!: HTMLButtonElement;
   private bpmSlider!: HTMLInputElement;
   private bpmLabelEl!: HTMLElement;
-  private xrBtn!: HTMLButtonElement;
+  private vrBtn!: HTMLButtonElement;
+  private arBtn!: HTMLButtonElement;
+  private xrModeBtn!: HTMLButtonElement;
   private webcamControlsEl!: HTMLElement;
   private webcamStartBtn!: HTMLButtonElement;
   private webcamMirrorBtn!: HTMLButtonElement;
+  private tapeBarEl!: HTMLElement;
+  private tapeBadgeEl!: HTMLElement;
+  private tapeEventEl!: HTMLElement;
+  private tapeLoopBtn!: HTMLButtonElement;
+  private tapePresetButtons = new Map<TapePreset, HTMLButtonElement>();
   private latchBtn!: HTMLButtonElement;
   private drumBankBtn!: HTMLButtonElement;
   private synthBankBtn!: HTMLButtonElement;
@@ -71,6 +87,7 @@ export class HudController {
     root: HTMLElement,
     midiBus: OpzMidiBus,
     fxState: FxState,
+    tapeState: TapeState,
     demo: DemoSequencer,
     webcamScene: WebcamScene,
     xrRig: XrStageRig,
@@ -80,6 +97,7 @@ export class HudController {
     this.root = root;
     this.midiBus = midiBus;
     this.fxState = fxState;
+    this.tapeState = tapeState;
     this.demo = demo;
     this.webcamScene = webcamScene;
     this.xrRig = xrRig;
@@ -203,14 +221,33 @@ export class HudController {
     fsBtn.addEventListener('click', () => this.callbacks.onToggleFullscreen());
     rightGroup.appendChild(fsBtn);
 
-    this.xrBtn = document.createElement('button');
-    this.xrBtn.type = 'button';
-    this.xrBtn.className = 'deck-btn accent-mint';
-    this.xrBtn.id = 'webxr-btn';
-    this.xrBtn.textContent = 'WebXR N/A';
-    this.xrBtn.disabled = true;
-    this.xrBtn.addEventListener('click', () => void this.xrRig.toggleXR());
-    rightGroup.appendChild(this.xrBtn);
+    this.vrBtn = document.createElement('button');
+    this.vrBtn.type = 'button';
+    this.vrBtn.className = 'deck-btn accent-mint';
+    this.vrBtn.id = 'webxr-vr-btn';
+    this.vrBtn.textContent = 'VR N/A';
+    this.vrBtn.disabled = true;
+    this.vrBtn.addEventListener('click', () => void this.xrRig.toggleVR());
+    rightGroup.appendChild(this.vrBtn);
+
+    this.arBtn = document.createElement('button');
+    this.arBtn.type = 'button';
+    this.arBtn.className = 'deck-btn accent-mint';
+    this.arBtn.id = 'webxr-ar-btn';
+    this.arBtn.textContent = 'AR N/A';
+    this.arBtn.disabled = true;
+    this.arBtn.addEventListener('click', () => void this.xrRig.toggleAR());
+    rightGroup.appendChild(this.arBtn);
+
+    this.xrModeBtn = document.createElement('button');
+    this.xrModeBtn.type = 'button';
+    this.xrModeBtn.className = 'deck-btn';
+    this.xrModeBtn.id = 'webxr-mode-btn';
+    this.xrModeBtn.textContent = 'XR: 3D';
+    this.xrModeBtn.title = 'Switch WebXR view between Native 3D stereo and curved Cinema Screen';
+    this.xrModeBtn.disabled = true;
+    this.xrModeBtn.addEventListener('click', () => this.xrRig.togglePreferCinemaScreen());
+    rightGroup.appendChild(this.xrModeBtn);
 
     const panicBtn = document.createElement('button');
     panicBtn.type = 'button';
@@ -219,6 +256,7 @@ export class HudController {
     panicBtn.innerHTML = `<span class="key-badge">Esc</span><span>Clear FX</span>`;
     panicBtn.addEventListener('click', () => {
       this.fxState.resetAll();
+      this.tapeState.reset();
       this.midiBus.releaseAllVirtualNotes();
     });
     rightGroup.appendChild(panicBtn);
@@ -248,6 +286,68 @@ export class HudController {
       this.modeButtons.set(m.id, btn);
     }
     this.deckEl.appendChild(modeBar);
+
+    // Tape Track Strip (Ch 11)
+    this.tapeBarEl = document.createElement('div');
+    this.tapeBarEl.className = 'tape-bar';
+    this.tapeBarEl.setAttribute('aria-label', 'OP-Z Tape Track Controls');
+
+    const tapeInfo = document.createElement('div');
+    tapeInfo.className = 'tape-info';
+    tapeInfo.innerHTML = `
+      <span class="mode-bar-label">Tape (Ch 11)</span>
+      <span class="tape-badge" id="tape-status-badge">CLEAN 1.0×</span>
+      <span class="tape-event" id="tape-event-text">Clean (1.0×)</span>
+    `;
+    this.tapeBadgeEl = tapeInfo.querySelector('#tape-status-badge')!;
+    this.tapeEventEl = tapeInfo.querySelector('#tape-event-text')!;
+
+    const tapeActions = document.createElement('div');
+    tapeActions.className = 'tape-actions';
+
+    this.tapeLoopBtn = document.createElement('button');
+    this.tapeLoopBtn.type = 'button';
+    this.tapeLoopBtn.className = 'deck-btn accent-amber';
+    this.tapeLoopBtn.id = 'tape-loop-btn';
+    this.tapeLoopBtn.textContent = 'Loop';
+    this.tapeLoopBtn.title = 'Toggle Ch 11 Tape micro-loop stutter';
+    this.tapeLoopBtn.addEventListener('click', () => {
+      const active = this.tapeState.getSnapshot().loopActive;
+      this.tapeState.setVirtualLoop(!active);
+    });
+    tapeActions.appendChild(this.tapeLoopBtn);
+
+    const presets: Array<{ preset: TapePreset; label: string }> = [
+      { preset: 'half', label: '0.5×' },
+      { preset: 'double', label: '2.0×' },
+      { preset: 'stop', label: 'Stop' },
+      { preset: 'reverse', label: 'Rev' },
+    ];
+    for (const item of presets) {
+      const pBtn = document.createElement('button');
+      pBtn.type = 'button';
+      pBtn.className = 'deck-btn accent-coral';
+      pBtn.id = `tape-preset-${item.preset}`;
+      pBtn.textContent = item.label;
+      pBtn.addEventListener('click', () => {
+        const isActive = pBtn.classList.contains('active');
+        this.tapeState.setVirtualPreset(isActive ? 'clean' : item.preset);
+      });
+      tapeActions.appendChild(pBtn);
+      this.tapePresetButtons.set(item.preset, pBtn);
+    }
+
+    const tapeResetBtn = document.createElement('button');
+    tapeResetBtn.type = 'button';
+    tapeResetBtn.className = 'deck-btn';
+    tapeResetBtn.id = 'tape-reset-btn';
+    tapeResetBtn.textContent = 'Reset';
+    tapeResetBtn.addEventListener('click', () => this.tapeState.reset());
+    tapeActions.appendChild(tapeResetBtn);
+
+    this.tapeBarEl.appendChild(tapeInfo);
+    this.tapeBarEl.appendChild(tapeActions);
+    this.deckEl.appendChild(this.tapeBarEl);
 
     // Track Pads (Ch 1-8)
     const trackHead = document.createElement('div');
@@ -443,17 +543,56 @@ export class HudController {
       this.webcamMirrorBtn.classList.toggle('active', st.mirrored);
     });
 
-    this.xrRig.onChange((supported, presenting) => {
-      this.xrBtn.disabled = !supported;
-      this.xrBtn.classList.toggle('active', presenting);
-      if (!supported) {
-        this.xrBtn.textContent = 'WebXR N/A';
-        this.xrBtn.title = 'WebXR immersive-vr requires a VR headset/emulator browser';
-      } else {
-        this.xrBtn.textContent = presenting ? 'Exit VR' : 'Enter VR';
-        this.xrBtn.title = 'Launch WebXR stereo stage';
+    this.xrRig.onChange((status) => this.syncXrUI(status));
+
+    this.tapeState.onChange((snap) => this.syncTapeUI(snap));
+
+    this.midiBus.onCC((ev) => {
+      if (ev.channel === TAPE_CHANNEL) {
+        this.monitorEl.textContent = `MIDI [${ev.source.toUpperCase()}]: CH 11 · Tape CC ${ev.cc} → ${Math.round(ev.value * 127)}`;
       }
     });
+
+    this.midiBus.onPitchBend((ev) => {
+      if (ev.channel === TAPE_CHANNEL) {
+        const pct = Math.round(ev.value * 100);
+        this.monitorEl.textContent = `MIDI [${ev.source.toUpperCase()}]: CH 11 · Tape Bend ${pct >= 0 ? '+' : ''}${pct}%`;
+      }
+    });
+  }
+
+  private syncXrUI(st: XrStatus): void {
+    this.vrBtn.disabled = !st.vrSupported;
+    this.vrBtn.classList.toggle('active', st.activeMode === 'vr');
+    this.vrBtn.textContent =
+      st.activeMode === 'vr' ? 'Exit VR' : st.vrSupported ? 'Enter VR' : 'VR N/A';
+    this.vrBtn.title = st.vrSupported
+      ? 'Launch WebXR VR stereo stage (Quest 3 / Steam Frame)'
+      : 'WebXR immersive-vr requires a VR browser';
+
+    this.arBtn.disabled = !st.arSupported;
+    this.arBtn.classList.toggle('active', st.activeMode === 'ar');
+    this.arBtn.textContent =
+      st.activeMode === 'ar' ? 'Exit AR' : st.arSupported ? 'Enter AR' : 'AR N/A';
+    this.arBtn.title = st.arSupported
+      ? 'Launch WebXR AR passthrough (Quest 3 / Steam Frame)'
+      : 'WebXR immersive-ar requires an AR passthrough browser';
+
+    this.xrModeBtn.disabled = !st.vrSupported && !st.arSupported;
+    this.xrModeBtn.textContent = st.preferCinemaScreen ? 'XR: Screen' : 'XR: 3D';
+    this.xrModeBtn.classList.toggle('active', st.preferCinemaScreen);
+  }
+
+  private syncTapeUI(snap: TapeSnapshot): void {
+    this.tapeBarEl.classList.toggle('altered', snap.active);
+    this.tapeBadgeEl.textContent = snap.label;
+    this.tapeEventEl.textContent = snap.lastEventText;
+    this.tapeLoopBtn.classList.toggle('active', snap.loopActive);
+
+    this.tapePresetButtons.get('half')?.classList.toggle('active', Math.abs(snap.speed - 0.5) < 0.08);
+    this.tapePresetButtons.get('double')?.classList.toggle('active', snap.speed > 1.75);
+    this.tapePresetButtons.get('stop')?.classList.toggle('active', Math.abs(snap.speed) < 0.05);
+    this.tapePresetButtons.get('reverse')?.classList.toggle('active', snap.speed < -0.5);
   }
 
   private updateMidiDevicesUI(
@@ -517,6 +656,8 @@ export class HudController {
       const fx = PUNCH_IN_BY_NOTE.get(ev.note);
       const fxDesc = fx ? `${fx.opzLabel} → ${fx.fxLabel}` : `Note ${ev.note}`;
       this.monitorEl.textContent = `MIDI [${ev.source.toUpperCase()}]: CH 13 · ${ev.note} (${fxDesc}) · ${ev.type === 'noteon' ? 'ON' : 'OFF'}`;
+    } else if (ev.channel === TAPE_CHANNEL) {
+      this.monitorEl.textContent = `MIDI [${ev.source.toUpperCase()}]: CH 11 · Tape Loop Note ${ev.note} · ${ev.type === 'noteon' ? 'ON' : 'OFF'}`;
     } else {
       const tr = TRACK_BY_CHANNEL.get(ev.channel);
       const label = tr ? `${tr.name} (${tr.characters.join('/')})` : `Note ${ev.note}`;

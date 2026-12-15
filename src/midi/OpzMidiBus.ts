@@ -5,10 +5,12 @@ import type {
   MidiDeviceInfo,
   MidiEventSource,
   MidiNoteEvent,
+  MidiPitchBendEvent,
 } from './types';
 
 type NoteListener = (event: MidiNoteEvent) => void;
 type CCListener = (event: MidiCCEvent) => void;
+type PitchBendListener = (event: MidiPitchBendEvent) => void;
 type ClockListener = (event: MidiClockEvent) => void;
 type DevicesListener = (
   devices: MidiDeviceInfo[],
@@ -26,6 +28,7 @@ export class OpzMidiBus {
 
   private noteListeners = new Set<NoteListener>();
   private ccListeners = new Set<CCListener>();
+  private pitchBendListeners = new Set<PitchBendListener>();
   private clockListeners = new Set<ClockListener>();
   private devicesListeners = new Set<DevicesListener>();
 
@@ -199,6 +202,15 @@ export class OpzMidiBus {
         source: 'hardware',
         timestamp: now,
       });
+    } else if (messageType === 0xe0) {
+      const raw14 = ((data2 & 0x7f) << 7) | (data1 & 0x7f);
+      const normalized = Math.max(-1, Math.min(1, (raw14 - 8192) / 8192));
+      this.emitPitchBend({
+        channel,
+        value: normalized,
+        source: 'hardware',
+        timestamp: now,
+      });
     }
   }
 
@@ -252,6 +264,19 @@ export class OpzMidiBus {
     });
   }
 
+  triggerPitchBend(
+    channel: number,
+    value: number,
+    source: MidiEventSource = 'virtual',
+  ): void {
+    this.emitPitchBend({
+      channel,
+      value: Math.max(-1, Math.min(1, value)),
+      source,
+      timestamp: performance.now(),
+    });
+  }
+
   releaseAllVirtualNotes(sourceFilter?: MidiEventSource): void {
     const toRelease = Array.from(this.activeVirtualNotes.entries());
     for (const [key, item] of toRelease) {
@@ -278,6 +303,11 @@ export class OpzMidiBus {
     return () => this.ccListeners.delete(listener);
   }
 
+  onPitchBend(listener: PitchBendListener): () => void {
+    this.pitchBendListeners.add(listener);
+    return () => this.pitchBendListeners.delete(listener);
+  }
+
   onClock(listener: ClockListener): () => void {
     this.clockListeners.add(listener);
     return () => this.clockListeners.delete(listener);
@@ -295,6 +325,10 @@ export class OpzMidiBus {
 
   private emitCC(event: MidiCCEvent): void {
     for (const listener of this.ccListeners) listener(event);
+  }
+
+  private emitPitchBend(event: MidiPitchBendEvent): void {
+    for (const listener of this.pitchBendListeners) listener(event);
   }
 
   private emitClock(event: MidiClockEvent): void {
@@ -316,6 +350,7 @@ export class OpzMidiBus {
     }
     this.noteListeners.clear();
     this.ccListeners.clear();
+    this.pitchBendListeners.clear();
     this.clockListeners.clear();
     this.devicesListeners.clear();
   }
