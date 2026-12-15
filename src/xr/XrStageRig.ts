@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OPZ_TRACK_MAP } from '../midi/opzMapping';
-import type { MidiNoteEvent } from '../midi/types';
+import type { MidiNoteEvent, MuteSnapshot } from '../midi/types';
 import type { XrSessionMode } from '../scenes/VisualizerScene';
 
 export type XrAction =
@@ -298,6 +298,16 @@ export class XrStageRig {
         this.pillarEnergy[idx],
         0.35 + event.velocity * 0.65,
       );
+    }
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    for (let i = 0; i < this.pillars.length; i++) {
+      const muted = i < 4 ? mutes.drumsMuted : mutes.synthsMuted;
+      this.pillars[i].visible = !muted;
+      if (muted) {
+        this.pillarEnergy[i] = 0;
+      }
     }
   }
 

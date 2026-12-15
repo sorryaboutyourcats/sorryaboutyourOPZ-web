@@ -640,7 +640,7 @@ export class HudController {
         this.midiLedEl.classList.remove('pulse');
       }, 90);
 
-      if (ev.channel >= 1 && ev.channel <= 8) {
+      if (ev.channel >= 1 && ev.channel <= 8 && !this.fxState.isChannelMuted(ev.channel)) {
         const pad = this.trackPadEls.get(ev.channel);
         if (pad) {
           pad.classList.add('triggered');
@@ -670,6 +670,15 @@ export class HudController {
   private syncFxPadHighlights(): void {
     for (const [note, pad] of this.fxPadEls.entries()) {
       pad.classList.toggle('active', this.fxState.isNoteActive(note));
+    }
+    const drumsMuted = this.fxState.isDrumsMuted();
+    const synthsMuted = this.fxState.isSynthsMuted();
+    for (const [ch, pad] of this.trackPadEls.entries()) {
+      const muted = (ch >= 1 && ch <= 4 && drumsMuted) || (ch >= 5 && ch <= 8 && synthsMuted);
+      pad.classList.toggle('muted', muted);
+      if (muted) {
+        pad.classList.remove('triggered');
+      }
     }
   }
 

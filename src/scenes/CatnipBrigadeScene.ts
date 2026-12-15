@@ -1,9 +1,15 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type {
+  MidiCCEvent,
+  MidiClockEvent,
+  MidiNoteEvent,
+  MuteSnapshot,
+  TapeSnapshot,
+} from '../midi/types';
 import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 
 const CATNIP_COUNT = 680;
-const CLIPPING_COUNT = 520;
+const CLIPPING_COUNT = 760;
 const POLLEN_COUNT = 72;
 const LEAD_POOL_SIZE = 10;
 const LANE_XS = [-3.15, -1.05, 1.05, 3.15] as const;
@@ -340,6 +346,26 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private arpFlow = 0;
   private tapeSpeed = 1.0;
 
+  private drumsMuted = false;
+  private synthsMuted = false;
+  private transportPlaying = false;
+  private clockPulseCount = 0;
+  private lastClockPulseMs = 0;
+  private msPerTick = 60_000 / 124 / 24;
+  private clockBpm = 124;
+  private fallbackBpm = 124;
+  private estimatedBpm = 124;
+  private bpmEstimateConfidence = 0;
+  private lastBeatMsByCh = new Map<number, number>();
+  private prevIntervalByCh = new Map<number, number>();
+  private lastMusicalNoteMs = 0;
+  private currentBpm = 124;
+  private motionFactor = 0;
+  private shardFraction = 0;
+
+  private readonly leadPlaneL: THREE.Mesh;
+  private readonly leadPlaneR: THREE.Mesh;
+
   private readonly camLookAt = new THREE.Vector3(0, 1.0, -1.2);
 
   constructor() {
@@ -382,11 +408,11 @@ export class CatnipBrigadeScene implements VisualizerScene {
       });
     this.leadLinesMatL = makeLeadLinesMat(-1.0);
     this.leadLinesMatR = makeLeadLinesMat(1.0);
-    const leadPlaneL = new THREE.Mesh(leadLinesGeo, this.leadLinesMatL);
-    leadPlaneL.position.set(-12.6, 0.014, -4.0);
-    const leadPlaneR = new THREE.Mesh(leadLinesGeo, this.leadLinesMatR);
-    leadPlaneR.position.set(12.6, 0.014, -4.0);
-    this.worldRoot.add(leadPlaneL, leadPlaneR);
+    this.leadPlaneL = new THREE.Mesh(leadLinesGeo, this.leadLinesMatL);
+    this.leadPlaneL.position.set(-12.6, 0.014, -4.0);
+    this.leadPlaneR = new THREE.Mesh(leadLinesGeo, this.leadLinesMatR);
+    this.leadPlaneR.position.set(12.6, 0.014, -4.0);
+    this.worldRoot.add(this.leadPlaneL, this.leadPlaneR);
     this.disposables.push(leadLinesGeo, this.leadLinesMatL, this.leadLinesMatR);
 
     // VR/Desktop backdrop: seamless soft psychedelic Arp aurora sky dome, rolling lawn, distant hill, sleepy cat
@@ -982,8 +1008,16 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.syncCatnipInstances(0);
   }
 
-  private emitClippings(x: number, y: number, z: number, count: number): void {
+  private emitClippings(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    speedScale = 1.0,
+  ): void {
+    if (count <= 0) return;
     const dirSign = Math.abs(this.tapeSpeed) < 0.04 ? 1 : Math.sign(this.tapeSpeed);
+    const velMult = Math.max(0.5, Math.min(1.65, 0.55 + 0.5 * speedScale));
     let colorDirty = false;
     for (let k = 0; k < count; k++) {
       const c = this.clippings[this.clippingCursor];
@@ -993,19 +1027,19 @@ export class CatnipBrigadeScene implements VisualizerScene {
       c.active = true;
       if (fromBack) {
         c.x = x + (Math.random() - 0.5) * 1.4;
-        c.vx = (Math.random() - 0.5) * 1.6;
-        c.vy = 1.9 + Math.random() * 2.1;
-        c.vz = (2.0 + Math.random() * 1.6) * dirSign;
+        c.vx = (Math.random() - 0.5) * 1.6 * velMult;
+        c.vy = (1.9 + Math.random() * 2.1) * velMult;
+        c.vz = (2.0 + Math.random() * 1.6) * dirSign * velMult;
       } else {
         c.x = x + 0.92 + (Math.random() - 0.3) * 0.22;
-        c.vx = 1.8 + Math.random() * 2.8;
-        c.vy = 2.0 + Math.random() * 2.4;
-        c.vz = (0.6 + Math.random() * 2.0) * dirSign;
+        c.vx = (1.8 + Math.random() * 2.8) * velMult;
+        c.vy = (2.0 + Math.random() * 2.4) * velMult;
+        c.vz = (0.6 + Math.random() * 2.0) * dirSign * velMult;
       }
       c.y = y + 0.14;
       c.z = z + (Math.random() - 0.5) * 0.32;
       c.rot = Math.random() * Math.PI * 2;
-      c.vRot = (Math.random() - 0.5) * 16;
+      c.vRot = (Math.random() - 0.5) * 16 * velMult;
       c.life = 0;
       c.maxLife = 0.48 + Math.random() * 0.28;
 
@@ -1119,6 +1153,148 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.tapeSpeed = tape.speed;
   }
 
+  setFallbackBpm(bpm: number): void {
+    const clamped = Math.max(40, Math.min(200, bpm));
+    this.fallbackBpm = clamped;
+    this.estimatedBpm = clamped;
+    this.bpmEstimateConfidence = 0;
+  }
+
+  private getSpeedRatio(): number {
+    return Math.max(
+      0.25,
+      Math.min(2.4, (this.currentBpm / 120) * (this.marchSpeed / 3.4) * Math.abs(this.tapeSpeed)),
+    );
+  }
+
+  private observeTempoFromNote(channel: number, now: number): void {
+    const prev = this.lastBeatMsByCh.get(channel);
+    this.lastBeatMsByCh.set(channel, now);
+    if (prev === undefined) return;
+
+    const dt = now - prev;
+    const prevDt = this.prevIntervalByCh.get(channel);
+    if (dt < 140 || dt > 2200) return;
+    this.prevIntervalByCh.set(channel, dt);
+
+    const refBpm = this.bpmEstimateConfidence >= 2 ? this.estimatedBpm : this.fallbackBpm;
+    const refStepMs = 60_000 / refBpm / 4;
+    const steps = Math.round(dt / refStepMs);
+    let impliedBpm = steps >= 1 && steps <= 16 ? 60_000 / ((dt / steps) * 4) : 0;
+    const withinRef =
+      steps >= 1 &&
+      steps <= 16 &&
+      impliedBpm >= 40 &&
+      impliedBpm <= 200 &&
+      Math.abs(dt - steps * refStepMs) / (steps * refStepMs) < 0.16;
+
+    if (!withinRef && prevDt !== undefined && Math.abs(dt - prevDt) / Math.max(dt, prevDt) < 0.08) {
+      let bestDiff = Infinity;
+      let bestBpm = 0;
+      for (const k of [1, 2, 4, 8, 16]) {
+        const cand = 60_000 / ((dt / k) * 4);
+        if (cand >= 40 && cand <= 200) {
+          const diff = Math.abs(cand - this.fallbackBpm);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestBpm = cand;
+          }
+        }
+      }
+      if (bestBpm > 0) {
+        impliedBpm = bestBpm;
+      } else {
+        return;
+      }
+    } else if (!withinRef) {
+      return;
+    }
+
+    this.estimatedBpm =
+      this.bpmEstimateConfidence === 0 ? impliedBpm : this.estimatedBpm * 0.8 + impliedBpm * 0.2;
+    this.bpmEstimateConfidence = Math.min(8, this.bpmEstimateConfidence + 1);
+  }
+
+  onClock(event: MidiClockEvent): void {
+    const now = performance.now();
+    if (event.type === 'start') {
+      this.transportPlaying = true;
+      this.clockPulseCount = 0;
+      this.lastClockPulseMs = 0;
+      this.lastMusicalNoteMs = now;
+      if (typeof event.bpm === 'number' && Number.isFinite(event.bpm) && event.bpm > 0) {
+        this.clockBpm = Math.max(40, Math.min(220, event.bpm));
+        this.fallbackBpm = Math.max(40, Math.min(200, event.bpm));
+        this.msPerTick = 60_000 / this.clockBpm / 24;
+      }
+    } else if (event.type === 'continue') {
+      this.transportPlaying = true;
+      this.lastMusicalNoteMs = now;
+    } else if (event.type === 'stop') {
+      this.transportPlaying = false;
+      this.clockPulseCount = 0;
+      this.lastClockPulseMs = 0;
+      this.lastMusicalNoteMs = 0;
+    } else if (event.type === 'clock') {
+      const hasEventBpm =
+        typeof event.bpm === 'number' &&
+        Number.isFinite(event.bpm) &&
+        event.bpm >= 40 &&
+        event.bpm <= 240;
+      if (hasEventBpm && event.bpm !== undefined) {
+        this.clockBpm = Math.max(40, Math.min(220, event.bpm));
+        this.msPerTick = 60_000 / this.clockBpm / 24;
+      } else if (this.lastClockPulseMs > 0) {
+        const delta = now - this.lastClockPulseMs;
+        if (delta >= 8 && delta <= 64) {
+          this.msPerTick =
+            this.clockPulseCount < 2 ? delta : this.msPerTick * 0.78 + delta * 0.22;
+        }
+        this.clockBpm = Math.max(
+          40,
+          Math.min(220, Math.round(60_000 / (Math.max(8, this.msPerTick) * 24))),
+        );
+      }
+      this.lastClockPulseMs = now;
+      this.clockPulseCount += 1;
+    }
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    this.drumsMuted = mutes.drumsMuted;
+    this.synthsMuted = mutes.synthsMuted;
+
+    if (mutes.drumsMuted) {
+      this.bladeBoost = 0;
+      for (const cat of this.cats) {
+        cat.turbo = 0;
+        cat.tiltImpulse = 0;
+      }
+    }
+
+    const synthsVisible = !mutes.synthsMuted;
+    this.leadPlaneL.visible = synthsVisible;
+    this.leadPlaneR.visible = synthsVisible;
+    this.pollenMesh.visible = synthsVisible;
+    this.leadRingMesh.visible = synthsVisible;
+    this.leadCometMesh.visible = synthsVisible;
+    this.leadBeamMesh.visible = synthsVisible;
+    this.leadStarMesh.visible = synthsVisible;
+    if (mutes.synthsMuted) {
+      this.bassWarmth = 0;
+      this.leadShimmer = 0;
+      this.leadLaneGlow = 0;
+      this.leadGroundEnergy = 0;
+      this.leadGroundSmoothed = 0;
+      this.chordBloom = 0;
+      this.chordTripEnergy = 0;
+      this.chordTripSmoothed = 0;
+      for (const cat of this.cats) {
+        cat.leadGroove = 0;
+      }
+    }
+  }
+
   onResize(width: number, height: number): void {
     this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
@@ -1126,6 +1302,15 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
   onNote(event: MidiNoteEvent): void {
     if (event.type !== 'noteon') return;
+    const now = performance.now();
+    if (event.channel >= 1 && event.channel <= 8) {
+      this.lastMusicalNoteMs = now;
+      const hwClockActive =
+        this.transportPlaying && this.clockPulseCount >= 2 && now - this.lastClockPulseMs < 750;
+      if (!hwClockActive) {
+        this.observeTempoFromNote(event.channel, now);
+      }
+    }
     const vel = Math.max(0.2, Math.min(1, event.velocity));
 
     switch (event.channel) {
@@ -1137,11 +1322,14 @@ export class CatnipBrigadeScene implements VisualizerScene {
         break;
       }
       case 2: {
-        // Snare: mower deck tilt shudder + dense clipping spray burst only while grounded
+        // Snare: mower deck tilt shudder + speed-scaled clipping spray burst only while grounded & moving
         const cat = this.cats[event.note % this.cats.length];
         cat.tiltImpulse = (event.note % 2 === 0 ? 1 : -1) * 0.25 * vel;
-        if (cat.hopY <= 0.14) {
-          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, 14);
+        if (this.motionFactor > 0.05 && cat.hopY <= 0.14) {
+          const speedRatio = this.getSpeedRatio();
+          const shardScale = Math.pow(speedRatio, 1.45);
+          const count = Math.max(2, Math.min(26, Math.round(14 * shardScale)));
+          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, count, speedRatio);
         }
         break;
       }
@@ -1155,8 +1343,11 @@ export class CatnipBrigadeScene implements VisualizerScene {
         const idx = event.note % this.cats.length;
         const cat = this.cats[idx];
         cat.turbo = Math.min(1.5, cat.turbo + 1.2 * vel);
-        if (cat.hopY <= 0.14) {
-          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, 10);
+        if (this.motionFactor > 0.05 && cat.hopY <= 0.14) {
+          const speedRatio = this.getSpeedRatio();
+          const shardScale = Math.pow(speedRatio, 1.45);
+          const count = Math.max(1, Math.min(20, Math.round(10 * shardScale)));
+          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, count, speedRatio);
         }
         break;
       }
@@ -1272,14 +1463,39 @@ export class CatnipBrigadeScene implements VisualizerScene {
   update(dt: number, elapsed: number): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     const dir = Math.abs(this.tapeSpeed) < 0.02 ? 0 : Math.sign(this.tapeSpeed);
-    const travel = safeDt * this.marchSpeed * dir;
+    const now = performance.now();
+    const hwClockActive =
+      this.transportPlaying && this.clockPulseCount >= 2 && now - this.lastClockPulseMs < 750;
+    const recentNote = this.lastMusicalNoteMs > 0 && now - this.lastMusicalNoteMs < 2200;
+    const allMuted = this.drumsMuted && this.synthsMuted;
+    const isMusicPlaying = !allMuted && (hwClockActive || this.transportPlaying || recentNote);
+
+    const targetBpm = hwClockActive
+      ? this.clockBpm
+      : this.bpmEstimateConfidence >= 2
+        ? this.estimatedBpm
+        : this.fallbackBpm;
+    this.currentBpm +=
+      (Math.max(40, Math.min(220, targetBpm)) - this.currentBpm) * Math.min(1, safeDt * 6);
+
+    const targetMotion = isMusicPlaying && dir !== 0 ? 1 : 0;
+    this.motionFactor += (targetMotion - this.motionFactor) * Math.min(1, safeDt * 7.5);
+    if (this.motionFactor < 0.005 && targetMotion === 0) {
+      this.motionFactor = 0;
+    }
+
+    const bpmRatio = this.currentBpm / 120;
+    const speedRatio = this.getSpeedRatio();
+    const travel = safeDt * this.marchSpeed * bpmRatio * this.motionFactor * dir;
 
     this.groundScroll += travel;
     this.bladeBoost = Math.max(0, this.bladeBoost - safeDt * 3.0);
-    this.bassWarmth = Math.max(0, this.bassWarmth - safeDt * 2.2);
-    this.leadShimmer = Math.max(0, this.leadShimmer - safeDt * 2.5);
-    this.leadLaneGlow = Math.max(0, this.leadLaneGlow - safeDt * 1.9);
-    this.leadGroundEnergy = Math.max(0.05, this.leadGroundEnergy - safeDt * 0.72);
+    this.bassWarmth = this.synthsMuted ? 0 : Math.max(0, this.bassWarmth - safeDt * 2.2);
+    this.leadShimmer = this.synthsMuted ? 0 : Math.max(0, this.leadShimmer - safeDt * 2.5);
+    this.leadLaneGlow = this.synthsMuted ? 0 : Math.max(0, this.leadLaneGlow - safeDt * 1.9);
+    this.leadGroundEnergy = this.synthsMuted
+      ? 0
+      : Math.max(0.05, this.leadGroundEnergy - safeDt * 0.72);
     this.leadGroundSmoothed +=
       (this.leadGroundEnergy - this.leadGroundSmoothed) * Math.min(1, safeDt * 12);
     this.leadPulseAge = Math.min(2.0, this.leadPulseAge + safeDt * 1.15);
@@ -1295,27 +1511,30 @@ export class CatnipBrigadeScene implements VisualizerScene {
       lu.uPulse.value = this.leadPulseAge;
       lu.uSideBoost.value = this.leadSideBias;
     }
-    this.chordBloom = Math.max(0, this.chordBloom - safeDt * 1.4);
+    this.chordBloom = this.synthsMuted ? 0 : Math.max(0, this.chordBloom - safeDt * 1.4);
 
-    this.chordTripEnergy = Math.max(0, this.chordTripEnergy - safeDt * 0.55);
+    this.chordTripEnergy = this.synthsMuted ? 0 : Math.max(0, this.chordTripEnergy - safeDt * 0.55);
     this.chordTripSmoothed +=
       (this.chordTripEnergy - this.chordTripSmoothed) * Math.min(1, safeDt * 4.2);
     this.chordTripPhase +=
       safeDt * (0.95 + this.chordTripSmoothed * 0.65) * this.chordTwistDir;
 
-    this.arpEnergy = Math.max(0.18, this.arpEnergy - safeDt * 0.65);
+    this.arpEnergy = this.synthsMuted ? 0 : Math.max(0.18, this.arpEnergy - safeDt * 0.65);
     this.arpHue += (this.arpTargetHue - this.arpHue) * Math.min(1, safeDt * 1.8);
-    this.arpFlow += safeDt * (0.4 + this.arpEnergy * 1.1) * (dir === 0 ? 0 : dir);
+    this.arpFlow +=
+      safeDt * (0.4 + this.arpEnergy * 1.1) * this.motionFactor * (dir === 0 ? 0 : dir);
 
-    // Animate cats & chunky mowers marching forward in -Z (moonwalk cleanly when tape reverses!)
+    const m = this.motionFactor;
+
+    // Animate cats & chunky mowers marching forward in -Z (stand still when stopped/all muted!)
     for (let i = 0; i < this.cats.length; i++) {
       const cat = this.cats[i];
       cat.turbo = Math.max(0, cat.turbo - safeDt * 1.6);
-      cat.leadGroove = Math.max(0, cat.leadGroove - safeDt * 2.1);
+      cat.leadGroove = this.synthsMuted ? 0 : Math.max(0, cat.leadGroove - safeDt * 2.1);
       cat.tiltImpulse *= Math.exp(-8 * safeDt);
 
-      const speedFactor = (1 + cat.turbo * 0.55) * (Math.abs(this.tapeSpeed) < 0.02 ? 0 : 1);
-      cat.stridePhase += safeDt * 8.5 * speedFactor * dir;
+      const turboScale = 1 + cat.turbo * 0.55;
+      cat.stridePhase += safeDt * 8.2 * bpmRatio * (1 + cat.turbo * 0.45) * m * dir;
 
       // Hop lift & soft ceiling clamp
       cat.hopVel -= 14.5 * safeDt;
@@ -1326,47 +1545,48 @@ export class CatnipBrigadeScene implements VisualizerScene {
       }
       if (cat.hopY === 0 && cat.hopVel < 0) cat.hopVel = 0;
 
-      const stride = Math.sin(cat.stridePhase);
-      const bob = Math.abs(Math.cos(cat.stridePhase)) * 0.07 * speedFactor;
-      const grooveBounce = Math.sin(elapsed * 18 + i) * 0.08 * cat.leadGroove;
+      const stride = Math.sin(cat.stridePhase) * m;
+      const bob = Math.abs(Math.cos(cat.stridePhase)) * 0.07 * turboScale * m;
+      const grooveBounce = Math.sin(elapsed * 18 + i) * 0.08 * cat.leadGroove * m;
 
       cat.root.position.set(
         cat.laneX,
         cat.hopY,
-        cat.baseZ - cat.turbo * 0.65,
+        cat.baseZ - cat.turbo * 0.65 * m,
       );
       cat.root.rotation.x = Math.min(0.28, cat.hopY * 0.14);
       cat.bodyGroup.position.y = 0.56 + bob + Math.abs(grooveBounce);
       cat.bodyGroup.rotation.z = stride * 0.045 + grooveBounce * 1.2;
       cat.headGroup.rotation.y =
-        Math.sin(elapsed * 1.1 + i * 1.7) * 0.16 + Math.sin(elapsed * 14) * 0.25 * cat.leadGroove;
+        Math.sin(elapsed * 1.1 + i * 1.7) * 0.16 * m + Math.sin(elapsed * 14) * 0.25 * cat.leadGroove;
       cat.headGroup.rotation.x = -cat.leadGroove * 0.18 * (0.5 + 0.5 * Math.sin(elapsed * 20));
-      cat.headGroup.rotation.z = Math.cos(elapsed * 0.9 + i) * 0.05;
+      cat.headGroup.rotation.z = Math.cos(elapsed * 0.9 + i) * 0.05 * m;
 
-      // Alternating paw gait
+      // Alternating paw gait (smoothly returns to neutral stand when still)
       cat.legL.rotation.x = stride * 0.58;
       cat.legR.rotation.x = -stride * 0.58;
       cat.armL.rotation.x = stride * 0.12 - 0.1;
       cat.armR.rotation.x = -stride * 0.12 - 0.1;
 
-      // Upright expressive segmented tail (sways gently at walk, streams back on sprint!)
+      // Upright expressive segmented tail (sways gently while moving, still when parked)
       for (let s = 0; s < cat.tailSegments.length; s++) {
         const seg = cat.tailSegments[s];
-        const whip = Math.sin(elapsed * 4.5 + i * 1.3 - s * 0.65) * 0.16;
+        const whip = Math.sin(elapsed * 4.5 + i * 1.3 - s * 0.65) * 0.16 * m;
         seg.rotation.z = whip + grooveBounce * 0.8;
-        seg.rotation.x = (s === 0 ? 0.5 : 0.12) + cat.turbo * 0.24;
+        seg.rotation.x = (s === 0 ? 0.5 : 0.12) + cat.turbo * 0.24 * m;
       }
 
       // Mower rumble, wheels & spinning cross-blade
       cat.mowerGroup.rotation.z = cat.tiltImpulse;
-      cat.mowerGroup.position.y = 0.16 + Math.sin(elapsed * 22 + i) * 0.008 * speedFactor;
-      cat.bladePivot.rotation.y += safeDt * (18 + this.bladeBoost * 24) * dir;
+      cat.mowerGroup.position.y = 0.16 + Math.sin(elapsed * 22 + i) * 0.008 * turboScale * m;
+      cat.bladePivot.rotation.y += safeDt * (18 + this.bladeBoost * 24) * bpmRatio * m * dir;
       for (const w of cat.wheels) {
         w.rotation.x -= travel * 5.2;
       }
     }
 
-    // Scroll catnip field +Z relative to cats (-Z forward motion) & slice stalks when grounded
+    // Scroll catnip field +Z relative to cats (-Z forward motion) & slice stalks when moving & grounded
+    const shardsPerStalk = Math.max(0.45, Math.min(7.5, Math.pow(speedRatio, 1.55) * 3.0));
     for (let i = 0; i < CATNIP_COUNT; i++) {
       let z = this.nipZ[i] + travel;
       if (z > SCROLL_Z_MAX) {
@@ -1382,19 +1602,25 @@ export class CatnipBrigadeScene implements VisualizerScene {
         this.nipCut[i] = Math.max(0, this.nipCut[i] - safeDt * this.regrowthRate);
       }
 
-      // Check collision against the 4 chunky mower decks ONLY when cat & mower are on the ground
-      for (let c = 0; c < this.cats.length; c++) {
-        const cat = this.cats[c];
-        if (cat.hopY > 0.14) continue;
-        const mowerX = cat.root.position.x;
-        const mowerZ = cat.root.position.z - 0.64;
-        if (
-          Math.abs(this.nipX[i] - mowerX) < 1.02 &&
-          Math.abs(z - mowerZ) < 0.72 &&
-          this.nipCut[i] < 0.85
-        ) {
-          this.nipCut[i] = 1.0;
-          this.emitClippings(mowerX, 0.16, mowerZ, 3);
+      if (m > 0.05) {
+        for (let c = 0; c < this.cats.length; c++) {
+          const cat = this.cats[c];
+          if (cat.hopY > 0.14) continue;
+          const mowerX = cat.root.position.x;
+          const mowerZ = cat.root.position.z - 0.64;
+          if (
+            Math.abs(this.nipX[i] - mowerX) < 1.02 &&
+            Math.abs(z - mowerZ) < 0.72 &&
+            this.nipCut[i] < 0.85
+          ) {
+            this.nipCut[i] = 1.0;
+            this.shardFraction += shardsPerStalk;
+            const emitCount = Math.floor(this.shardFraction);
+            this.shardFraction -= emitCount;
+            if (emitCount > 0) {
+              this.emitClippings(mowerX, 0.16, mowerZ, emitCount, speedRatio);
+            }
+          }
         }
       }
     }
@@ -1433,7 +1659,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
     // Update Arp pollen fireflies
     for (let i = 0; i < POLLEN_COUNT; i++) {
-      this.pollenEnergy[i] = Math.max(0, this.pollenEnergy[i] - safeDt * 1.4);
+      this.pollenEnergy[i] = this.synthsMuted ? 0 : Math.max(0, this.pollenEnergy[i] - safeDt * 1.4);
       const lane = LANE_XS[i % LANE_XS.length];
       const px = lane + Math.sin(elapsed * 1.6 + i * 2.1) * 0.85;
       const py = 0.55 + Math.sin(elapsed * 2.2 + i) * 0.5 * 1.3 + 0.65;
@@ -1447,25 +1673,29 @@ export class CatnipBrigadeScene implements VisualizerScene {
     }
     this.pollenMesh.instanceMatrix.needsUpdate = true;
 
-    this.laneRailMat.opacity = 0.24 + Math.min(0.32, this.bassWarmth * 0.24);
+    this.laneRailMat.opacity = this.synthsMuted ? 0.24 : 0.24 + Math.min(0.32, this.bassWarmth * 0.24);
 
     // Dreamy soft psychedelic Arp aurora sky, moon halo, fog & sleepy cat
     if (this.vrBackdropGroup.visible) {
       const su = this.skyMat.uniforms;
       su.uTime.value = elapsed;
       su.uArpHue.value = this.arpHue;
-      su.uArpEnergy.value = this.arpEnergy;
+      su.uArpEnergy.value = this.synthsMuted ? 0 : this.arpEnergy;
       su.uArpFlow.value = this.arpFlow;
       su.uChordHue.value = this.chordHue;
       su.uBassWarmth.value = 0;
 
-      const breath = 1 + Math.sin(elapsed * 1.1) * 0.04 + this.bassWarmth * 0.06;
+      const breath = 1 + (this.synthsMuted ? 0 : Math.sin(elapsed * 1.1) * 0.04 + this.bassWarmth * 0.06);
       this.sleepyCatGroup.scale.set(1, breath, 1);
       this.sleepyTail.rotation.y = Math.sin(elapsed * 1.7) * 0.25;
       this.orbMat.color.setHSL((this.arpHue + 0.12) % 1, 0.55, 0.78);
       this.orbHaloMat.color.setHSL(this.arpHue, 0.72, 0.72);
-      this.orbHaloMat.opacity = 0.16 + this.arpEnergy * 0.34;
-      this.laneGroundMat.emissive.setHSL(0.4, 0.68, Math.min(0.2, this.bassWarmth * 0.15));
+      this.orbHaloMat.opacity = this.synthsMuted ? 0 : 0.16 + this.arpEnergy * 0.34;
+      if (this.synthsMuted) {
+        this.laneGroundMat.emissive.setRGB(0, 0, 0);
+      } else {
+        this.laneGroundMat.emissive.setHSL(0.4, 0.68, Math.min(0.2, this.bassWarmth * 0.15));
+      }
 
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.skyFogTarget.setHSL(this.arpHue, 0.38, 0.12);

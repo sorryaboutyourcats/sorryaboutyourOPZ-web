@@ -105,7 +105,7 @@ export class DemoSequencer {
   }
 
   setBpm(bpm: number): void {
-    this.bpm = Math.max(60, Math.min(200, bpm));
+    this.bpm = Math.max(40, Math.min(200, bpm));
   }
 
   start(): void {

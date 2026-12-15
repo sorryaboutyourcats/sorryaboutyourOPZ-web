@@ -81,6 +81,8 @@ export const OPZ_TRACK_MAP: readonly OpzTrackMapping[] = [
 
 export const TAPE_CHANNEL = 11;
 export const PUNCH_IN_CHANNEL = 13;
+export const DRUM_MUTE_PUNCH_IN_NOTE = 101;
+export const SYNTH_MUTE_PUNCH_IN_NOTE = 113;
 
 export type PunchInParams = {
   binary?: { opacity: number; ditherScale: number };
@@ -151,7 +153,7 @@ export const OPZ_PUNCH_IN_MAP: readonly OpzPunchInMapping[] = [
   {
     note: 101,
     bank: 'drum',
-    opzLabel: 'duck',
+    opzLabel: 'drum mute',
     fxLabel: 'Binary A',
     effectIds: ['binary'],
     keyHint: 'A',
@@ -276,7 +278,7 @@ export const OPZ_PUNCH_IN_MAP: readonly OpzPunchInMapping[] = [
   {
     note: 113,
     bank: 'synth',
-    opzLabel: 'duck',
+    opzLabel: 'synth mute',
     fxLabel: 'Binary B',
     effectIds: ['binary'],
     keyHint: 'A',

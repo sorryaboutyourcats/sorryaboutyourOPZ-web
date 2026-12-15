@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MidiNoteEvent } from '../midi/types';
+import type { MidiNoteEvent, MuteSnapshot } from '../midi/types';
 import type { VisualizerScene } from './VisualizerScene';
 
 interface CharacterDef {
@@ -249,6 +249,20 @@ export class MarioScene implements VisualizerScene {
         char.mesh.material.map = char.textures[0];
         char.mesh.material.needsUpdate = true;
       }
+    }
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    for (const char of this.characters) {
+      const muted = char.def.channel <= 4 ? mutes.drumsMuted : mutes.synthsMuted;
+      char.mesh.visible = !muted;
+      if (muted) {
+        char.playing = false;
+      }
+    }
+    if (mutes.drumsMuted) {
+      this.bgFlashing = false;
+      this.bgMesh.material.color.copy(BG_BASE_COLOR);
     }
   }
 

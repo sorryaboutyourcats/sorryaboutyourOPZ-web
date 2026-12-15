@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type { MidiCCEvent, MidiNoteEvent, MuteSnapshot, TapeSnapshot } from '../midi/types';
 import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 
 const MARBLE_COUNT = 180;
@@ -562,6 +562,28 @@ export class TombolaVaultScene implements VisualizerScene {
       this.camDistScale = 0.8 + (1 - event.value) * 0.42;
     } else if (event.cc === 4) {
       this.beamIntensity = 0.2 + event.value * 1.6;
+    }
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    this.sparkMesh.visible = !mutes.drumsMuted;
+    for (const t of this.ceilingTicks) {
+      t.visible = !mutes.drumsMuted;
+    }
+    if (mutes.drumsMuted) {
+      this.conePulse = 0;
+      this.ribStrobe = 0;
+      this.tickFlash = 0;
+      this.drumExtraSpin = 0;
+    }
+
+    this.leadBeamGroup.visible = !mutes.synthsMuted;
+    for (const r of this.floorSubRings) {
+      r.visible = !mutes.synthsMuted;
+    }
+    if (mutes.synthsMuted) {
+      this.bassPulse = 0;
+      this.marbleFlash.fill(0);
     }
   }
 

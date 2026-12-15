@@ -1,6 +1,11 @@
 import type { OpzMidiBus } from '../midi/OpzMidiBus';
-import { PUNCH_IN_BY_NOTE, PUNCH_IN_CHANNEL } from '../midi/opzMapping';
-import type { EffectId, MidiNoteEvent } from '../midi/types';
+import {
+  DRUM_MUTE_PUNCH_IN_NOTE,
+  PUNCH_IN_BY_NOTE,
+  PUNCH_IN_CHANNEL,
+  SYNTH_MUTE_PUNCH_IN_NOTE,
+} from '../midi/opzMapping';
+import type { EffectId, MidiNoteEvent, MuteSnapshot } from '../midi/types';
 
 export interface TubeState {
   enabled: boolean;
@@ -303,6 +308,27 @@ export class FxState {
 
   getActiveNotes(): ReadonlySet<number> {
     return this.activeNotes;
+  }
+
+  isDrumsMuted(): boolean {
+    return this.activeNotes.has(DRUM_MUTE_PUNCH_IN_NOTE);
+  }
+
+  isSynthsMuted(): boolean {
+    return this.activeNotes.has(SYNTH_MUTE_PUNCH_IN_NOTE);
+  }
+
+  isChannelMuted(channel: number): boolean {
+    if (channel >= 1 && channel <= 4) return this.isDrumsMuted();
+    if (channel >= 5 && channel <= 8) return this.isSynthsMuted();
+    return false;
+  }
+
+  getMuteSnapshot(): MuteSnapshot {
+    return {
+      drumsMuted: this.isDrumsMuted(),
+      synthsMuted: this.isSynthsMuted(),
+    };
   }
 
   private applyEffectFromStack(effectId: EffectId, isNoteOn: boolean): void {

@@ -1,5 +1,11 @@
 import type * as THREE from 'three';
-import type { MidiCCEvent, MidiClockEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type {
+  MidiCCEvent,
+  MidiClockEvent,
+  MidiNoteEvent,
+  MuteSnapshot,
+  TapeSnapshot,
+} from '../midi/types';
 
 export type VisualizerModeId =
   | 'mario'
@@ -28,6 +34,7 @@ export interface VisualizerScene {
   onCC?(event: MidiCCEvent): void;
   onClock?(event: MidiClockEvent): void;
   onTape?(tape: TapeSnapshot): void;
+  onMuteChange?(mutes: MuteSnapshot): void;
   setXrMode?(mode: XrSessionMode): void;
   update(dt: number, elapsed: number): void;
   dispose(): void;

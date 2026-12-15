@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OPZ_TRACK_MAP } from '../midi/opzMapping';
-import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type { MidiCCEvent, MidiNoteEvent, MuteSnapshot, TapeSnapshot } from '../midi/types';
 import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 
 const COLS_PER_ROW = 24;
@@ -121,6 +121,17 @@ export class Stage3DScene implements VisualizerScene {
       const idx = event.channel - 1;
       this.rowVelocity[idx] += 10.5 * (0.4 + event.velocity * 0.6);
       this.rowPhase[idx] = (event.note % 12) * 0.5;
+    }
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    for (let r = 0; r < 8; r++) {
+      const muted = r < 4 ? mutes.drumsMuted : mutes.synthsMuted;
+      this.rowMeshes[r].visible = !muted;
+      if (muted) {
+        this.rowEnergy[r] = 0;
+        this.rowVelocity[r] = 0;
+      }
     }
   }
 

@@ -151,10 +151,14 @@ function bootstrap(): void {
     {
       onSelectMode: (modeId) => switchMode(modeId),
       onToggleFullscreen: () => toggleFullscreen(),
-      onBpmChange: (bpm) => kiraPolygraphScene.setFallbackBpm(bpm),
+      onBpmChange: (bpm) => {
+        kiraPolygraphScene.setFallbackBpm(bpm);
+        catnipBrigadeScene.setFallbackBpm(bpm);
+      },
     },
   );
   kiraPolygraphScene.setFallbackBpm(demoSequencer.getBpm());
+  catnipBrigadeScene.setFallbackBpm(demoSequencer.getBpm());
 
   function syncSceneXrMode(): void {
     const status = xrRig.getStatus();
@@ -173,6 +177,7 @@ function bootstrap(): void {
     activeScene = scenes[modeId];
     activeScene.onResize(window.innerWidth, window.innerHeight);
     activeScene.onEnter?.();
+    activeScene.onMuteChange?.(fxState.getMuteSnapshot());
     syncSceneXrMode();
     hud.setActiveMode(modeId, true);
   }
@@ -220,10 +225,18 @@ function bootstrap(): void {
   });
   void xrRig.checkSupport();
 
-  // Forward OP-Z MIDI notes, CCs & clock transport to scenes and XR stage
+  // Forward OP-Z MIDI notes, CCs, mutes & clock transport to scenes and XR stage
   midiBus.onNote((ev) => {
+    if (ev.type === 'noteon' && fxState.isChannelMuted(ev.channel)) return;
     activeScene.onNote(ev);
     xrRig.onNote(ev);
+  });
+  fxState.onChange(() => {
+    const mutes = fxState.getMuteSnapshot();
+    for (const scene of Object.values(scenes)) {
+      scene.onMuteChange?.(mutes);
+    }
+    xrRig.onMuteChange(mutes);
   });
   midiBus.onCC((ev) => {
     activeScene.onCC?.(ev);

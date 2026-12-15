@@ -384,6 +384,11 @@ html.xr-ar-active #stage-canvas {
   border-color: var(--pad-accent, var(--opz-coral));
 }
 
+.track-pad.muted {
+  opacity: 0.34;
+  filter: grayscale(0.75);
+}
+
 .track-pad-top {
   display: flex;
   align-items: center;

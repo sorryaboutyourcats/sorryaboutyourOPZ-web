@@ -28,6 +28,11 @@ export type EffectId =
 
 export type PunchInBank = 'drum' | 'synth';
 
+export interface MuteSnapshot {
+  drumsMuted: boolean;
+  synthsMuted: boolean;
+}
+
 export interface MidiNoteEvent {
   type: 'noteon' | 'noteoff';
   /** 1-indexed MIDI channel (1..16) */

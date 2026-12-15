@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiClockEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type {
+  MidiCCEvent,
+  MidiClockEvent,
+  MidiNoteEvent,
+  MuteSnapshot,
+  TapeSnapshot,
+} from '../midi/types';
 import type { VisualizerScene } from './VisualizerScene';
 
 interface RisoPalette {
@@ -130,6 +136,8 @@ export class KiraPolygraphScene implements VisualizerScene {
   private paletteIdx = 0;
 
   // Dynamic generative state
+  private drumsMuted = false;
+  private synthsMuted = false;
   private gridPulse = 0;
   private kickEnergy = 0;
   private kickDisp = 0;
@@ -610,6 +618,31 @@ export class KiraPolygraphScene implements VisualizerScene {
     this.tapeLoopActive = tape.loopActive;
   }
 
+  onMuteChange(mutes: MuteSnapshot): void {
+    const changed =
+      this.drumsMuted !== mutes.drumsMuted || this.synthsMuted !== mutes.synthsMuted;
+    this.drumsMuted = mutes.drumsMuted;
+    this.synthsMuted = mutes.synthsMuted;
+
+    if (mutes.drumsMuted) {
+      this.kickEnergy = 0;
+      this.kickDisp = 0;
+      this.kickVel = 0;
+      this.gridPulse = 0;
+      this.zigzags.length = 0;
+      this.stamps.length = 0;
+      this.matrixEnergy.fill(0);
+    }
+    if (mutes.synthsMuted) {
+      this.blooms.length = 0;
+      this.bassAmp = 0.08;
+      this.bassAmpVel = 0;
+    }
+    if (changed) {
+      this.needsClearPaper = true;
+    }
+  }
+
   update(dt: number, elapsed: number): void {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     const palette = PALETTES[this.paletteIdx];
@@ -722,38 +755,40 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
 
     // 1. Ch 8 Risograph Chord Blooms (multiply on paper, screen on dark)
-    ctx.save();
-    ctx.globalCompositeOperation = palette.isDark ? 'screen' : 'multiply';
-    for (const b of this.blooms) {
-      const t = b.life / b.maxLife;
-      const alpha = Math.sin(Math.min(1, t) * Math.PI) * 0.36;
-      if (alpha <= 0.005) continue;
+    if (!this.synthsMuted) {
       ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(b.angle);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = palette.accents[b.colorIdx % palette.accents.length];
-      if (b.isPill) {
-        const rx = b.pillWidth * 0.5;
-        const ry = b.radius * 0.52;
-        ctx.beginPath();
-        ctx.roundRect(-rx, -ry, rx * 2, ry * 2, ry);
-        ctx.fill();
-      } else {
-        ctx.beginPath();
-        ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
-        ctx.fill();
+      ctx.globalCompositeOperation = palette.isDark ? 'screen' : 'multiply';
+      for (const b of this.blooms) {
+        const t = b.life / b.maxLife;
+        const alpha = Math.sin(Math.min(1, t) * Math.PI) * 0.36;
+        if (alpha <= 0.005) continue;
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.angle);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = palette.accents[b.colorIdx % palette.accents.length];
+        if (b.isPill) {
+          const rx = b.pillWidth * 0.5;
+          const ry = b.radius * 0.52;
+          ctx.beginPath();
+          ctx.roundRect(-rx, -ry, rx * 2, ry * 2, ry);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       }
       ctx.restore();
     }
-    ctx.restore();
 
     // 2. Subtle 16x9 Tenori-On drafting dot matrix (faded softly into background) + Ch 3 Perc halos
     const padX = w * 0.08;
     const padY = h * 0.1;
     const spanX = w - padX * 2;
     const spanY = h - padY * 2;
-    const gridScale = 1 + this.gridPulse * 0.015;
+    const gridScale = 1 + (this.drumsMuted ? 0 : this.gridPulse * 0.015);
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -778,7 +813,7 @@ export class KiraPolygraphScene implements VisualizerScene {
         ctx.fill();
         ctx.globalAlpha = 1;
 
-        if (energy > 0.02) {
+        if (energy > 0.02 && !this.drumsMuted) {
           const color = palette.accents[this.matrixColor[idx] % palette.accents.length];
           ctx.strokeStyle = color;
           ctx.lineWidth = 1.8 * this.strokeScale;
@@ -813,14 +848,15 @@ export class KiraPolygraphScene implements VisualizerScene {
     ctx.rotate(this.compassAngle);
     ctx.strokeStyle = palette.guide;
     ctx.lineWidth = 1.2 * this.strokeScale;
-    const compassR = minDim * (0.28 + Math.max(-0.08, this.kickDisp) * 0.024);
+    const compassR =
+      minDim * (0.28 + (this.drumsMuted ? 0 : Math.max(-0.08, this.kickDisp) * 0.024));
     ctx.beginPath();
     ctx.arc(0, 0, compassR, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(0, 0, compassR * 0.54, 0.25, Math.PI * 1.65);
     ctx.stroke();
-    if (this.kickEnergy > 0.05) {
+    if (!this.drumsMuted && this.kickEnergy > 0.05) {
       ctx.strokeStyle = kickAccent;
       ctx.globalAlpha = 0.28 + this.kickEnergy * 0.55;
       ctx.lineWidth = (1.2 + this.kickEnergy * 1.1) * this.strokeScale;
@@ -835,89 +871,58 @@ export class KiraPolygraphScene implements VisualizerScene {
     ctx.restore();
 
     // 4. Ch 5 Bass: Multi-layered smooth harmonic sine/ribbon waves ("Light and Waves")
-    const waveBaseY = h * 0.78;
-    const waveLeft = w * 0.06;
-    const waveWidth = w * 0.88;
-    const waveLayers = 3;
-    for (let layer = 0; layer < waveLayers; layer++) {
-      ctx.save();
-      ctx.strokeStyle = palette.accents[(layer + 1) % palette.accents.length];
-      ctx.lineWidth = (2.8 - layer * 0.65) * this.strokeScale;
-      ctx.globalAlpha = 0.85 - layer * 0.2;
-      ctx.beginPath();
-      const steps = 96;
-      for (let s = 0; s <= steps; s++) {
-        const u = s / steps;
-        const x = waveLeft + u * waveWidth;
-        const env = Math.sin(u * Math.PI);
-        const y =
-          waveBaseY +
-          (layer - 1) * minDim * 0.018 +
-          Math.sin(u * Math.PI * 2 * this.bassWavelength - this.bassPhase + layer * 0.7) *
-            h *
-            this.bassAmp *
-            0.34 *
-            env +
-          Math.cos(u * Math.PI * 5 + elapsed * 1.3 + layer) * minDim * 0.008;
-        if (s === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+    if (!this.synthsMuted) {
+      const waveBaseY = h * 0.78;
+      const waveLeft = w * 0.06;
+      const waveWidth = w * 0.88;
+      const waveLayers = 3;
+      for (let layer = 0; layer < waveLayers; layer++) {
+        ctx.save();
+        ctx.strokeStyle = palette.accents[(layer + 1) % palette.accents.length];
+        ctx.lineWidth = (2.8 - layer * 0.65) * this.strokeScale;
+        ctx.globalAlpha = 0.85 - layer * 0.2;
+        ctx.beginPath();
+        const steps = 96;
+        for (let s = 0; s <= steps; s++) {
+          const u = s / steps;
+          const x = waveLeft + u * waveWidth;
+          const env = Math.sin(u * Math.PI);
+          const y =
+            waveBaseY +
+            (layer - 1) * minDim * 0.018 +
+            Math.sin(u * Math.PI * 2 * this.bassWavelength - this.bassPhase + layer * 0.7) *
+              h *
+              this.bassAmp *
+              0.34 *
+              env +
+            Math.cos(u * Math.PI * 5 + elapsed * 1.3 + layer) * minDim * 0.008;
+          if (s === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
       }
-      ctx.stroke();
-      ctx.restore();
     }
 
-    // 5. Ch 1 Kick: Clean architectural outer registration frame & corner brackets (keeps center clear)
-    const fx0 = padX * 0.46;
-    const fy0 = padY * 0.46;
-    const kOff = Math.max(-0.2, this.kickDisp) * minDim * 0.015;
-    const x0 = fx0 - kOff;
-    const y0 = fy0 - kOff;
-    const x1 = w - fx0 + kOff;
-    const y1 = h - fy0 + kOff;
-    const arm = minDim * (0.034 + this.kickEnergy * 0.016);
-    const tickLen = minDim * (0.01 + this.kickEnergy * 0.02);
+    if (!this.drumsMuted) {
+      // 5. Ch 1 Kick: Clean architectural outer registration frame & corner brackets (keeps center clear)
+      const fx0 = padX * 0.46;
+      const fy0 = padY * 0.46;
+      const kOff = Math.max(-0.2, this.kickDisp) * minDim * 0.015;
+      const x0 = fx0 - kOff;
+      const y0 = fy0 - kOff;
+      const x1 = w - fx0 + kOff;
+      const y1 = h - fy0 + kOff;
+      const arm = minDim * (0.034 + this.kickEnergy * 0.016);
+      const tickLen = minDim * (0.01 + this.kickEnergy * 0.02);
 
-    ctx.save();
-    // Faint persistent guide brackets + cardinal ticks
-    ctx.strokeStyle = palette.guide;
-    ctx.globalAlpha = 0.32;
-    ctx.lineWidth = 1.1 * this.strokeScale;
-    ctx.beginPath();
-    // Corners
-    ctx.moveTo(x0, y0 + arm);
-    ctx.lineTo(x0, y0);
-    ctx.lineTo(x0 + arm, y0);
-    ctx.moveTo(x1 - arm, y0);
-    ctx.lineTo(x1, y0);
-    ctx.lineTo(x1, y0 + arm);
-    ctx.moveTo(x0, y1 - arm);
-    ctx.lineTo(x0, y1);
-    ctx.lineTo(x0 + arm, y1);
-    ctx.moveTo(x1 - arm, y1);
-    ctx.lineTo(x1, y1);
-    ctx.lineTo(x1, y1 - arm);
-    // Cardinal midpoint ticks
-    ctx.moveTo(cx, y0);
-    ctx.lineTo(cx, y0 + tickLen);
-    ctx.moveTo(cx, y1);
-    ctx.lineTo(cx, y1 - tickLen);
-    ctx.moveTo(x0, cy);
-    ctx.lineTo(x0 + tickLen, cy);
-    ctx.moveTo(x1, cy);
-    ctx.lineTo(x1 - tickLen, cy);
-    ctx.stroke();
-
-    if (this.kickEnergy > 0.02) {
-      // Hairline outer frame on Kick
-      ctx.strokeStyle = kickAccent;
-      ctx.globalAlpha = Math.min(0.42, this.kickEnergy * 0.38);
-      ctx.lineWidth = (1.0 + this.kickEnergy * 0.7) * this.strokeScale;
-      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-
-      // Bold accented corner brackets + cardinal ticks on Kick
-      ctx.globalAlpha = Math.min(0.92, 0.25 + this.kickEnergy * 0.68);
-      ctx.lineWidth = (1.6 + this.kickEnergy * 1.4) * this.strokeScale;
+      ctx.save();
+      // Faint persistent guide brackets + cardinal ticks
+      ctx.strokeStyle = palette.guide;
+      ctx.globalAlpha = 0.32;
+      ctx.lineWidth = 1.1 * this.strokeScale;
       ctx.beginPath();
+      // Corners
       ctx.moveTo(x0, y0 + arm);
       ctx.lineTo(x0, y0);
       ctx.lineTo(x0 + arm, y0);
@@ -930,6 +935,7 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.moveTo(x1 - arm, y1);
       ctx.lineTo(x1, y1);
       ctx.lineTo(x1, y1 - arm);
+      // Cardinal midpoint ticks
       ctx.moveTo(cx, y0);
       ctx.lineTo(cx, y0 + tickLen);
       ctx.moveTo(cx, y1);
@@ -939,87 +945,121 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.moveTo(x1, cy);
       ctx.lineTo(x1 - tickLen, cy);
       ctx.stroke();
-    }
 
-    if (this.kickEnergy > 0.04) {
-      const sq = minDim * (0.0032 + this.kickEnergy * 0.0028);
-      const inset = minDim * 0.011;
-      ctx.fillStyle = kickAccent;
-      ctx.globalAlpha = Math.min(0.9, 0.25 + this.kickEnergy * 0.65);
-      for (const [sx, sy] of [
-        [x0 + inset, y0 + inset],
-        [x1 - inset, y0 + inset],
-        [x0 + inset, y1 - inset],
-        [x1 - inset, y1 - inset],
-      ]) {
-        ctx.fillRect(sx - sq * 0.5, sy - sq * 0.5, sq, sq);
+      if (this.kickEnergy > 0.02) {
+        // Hairline outer frame on Kick
+        ctx.strokeStyle = kickAccent;
+        ctx.globalAlpha = Math.min(0.42, this.kickEnergy * 0.38);
+        ctx.lineWidth = (1.0 + this.kickEnergy * 0.7) * this.strokeScale;
+        ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+
+        // Bold accented corner brackets + cardinal ticks on Kick
+        ctx.globalAlpha = Math.min(0.92, 0.25 + this.kickEnergy * 0.68);
+        ctx.lineWidth = (1.6 + this.kickEnergy * 1.4) * this.strokeScale;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0 + arm);
+        ctx.lineTo(x0, y0);
+        ctx.lineTo(x0 + arm, y0);
+        ctx.moveTo(x1 - arm, y0);
+        ctx.lineTo(x1, y0);
+        ctx.lineTo(x1, y0 + arm);
+        ctx.moveTo(x0, y1 - arm);
+        ctx.lineTo(x0, y1);
+        ctx.lineTo(x0 + arm, y1);
+        ctx.moveTo(x1 - arm, y1);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x1, y1 - arm);
+        ctx.moveTo(cx, y0);
+        ctx.lineTo(cx, y0 + tickLen);
+        ctx.moveTo(cx, y1);
+        ctx.lineTo(cx, y1 - tickLen);
+        ctx.moveTo(x0, cy);
+        ctx.lineTo(x0 + tickLen, cy);
+        ctx.moveTo(x1, cy);
+        ctx.lineTo(x1 - tickLen, cy);
+        ctx.stroke();
       }
-    }
-    ctx.restore();
 
-    // 6. Ch 2 Snare: Crisp diagonal zig-zag architectural bars ("Kira Kira Zig Zag")
-    for (const z of this.zigzags) {
-      const fade = Math.max(0, 1 - z.life / z.maxLife);
-      ctx.save();
-      ctx.translate(z.x, z.y);
-      ctx.rotate(z.angle);
-      ctx.strokeStyle = palette.accents[z.colorIdx % palette.accents.length];
-      ctx.lineWidth = z.lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'miter';
-      ctx.globalAlpha = fade;
-      ctx.beginPath();
-      const halfLen = z.length * 0.5;
-      for (let i = 0; i <= z.segments; i++) {
-        const px = -halfLen + (i / z.segments) * z.length;
-        const py = (i % 2 === 0 ? -1 : 1) * z.amp * fade;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 7. Ch 4 Sample: Rotating Bauhaus split semi-circle / wedge stamps
-    for (const s of this.stamps) {
-      const t = s.life / s.maxLife;
-      const alpha = Math.sin(Math.min(1, t) * Math.PI) * 0.9;
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      ctx.rotate(s.angle);
-      ctx.globalAlpha = alpha;
-      const accent = palette.accents[s.colorIdx % palette.accents.length];
-
-      if (s.kind === 0) {
-        ctx.fillStyle = accent;
-        ctx.beginPath();
-        ctx.arc(0, 0, s.size, 0, Math.PI);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = palette.ink;
-        ctx.lineWidth = 2 * this.strokeScale;
-        ctx.beginPath();
-        ctx.arc(0, 0, s.size, Math.PI, Math.PI * 2);
-        ctx.stroke();
-      } else if (s.kind === 1) {
-        ctx.fillStyle = accent;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, s.size, 0, Math.PI * 1.5);
-        ctx.closePath();
-        ctx.fill();
-      } else {
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 2.6 * this.strokeScale;
-        ctx.beginPath();
-        ctx.arc(0, 0, s.size * 0.85, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(-s.size, 0);
-        ctx.lineTo(s.size, 0);
-        ctx.stroke();
+      if (this.kickEnergy > 0.04) {
+        const sq = minDim * (0.0032 + this.kickEnergy * 0.0028);
+        const inset = minDim * 0.011;
+        ctx.fillStyle = kickAccent;
+        ctx.globalAlpha = Math.min(0.9, 0.25 + this.kickEnergy * 0.65);
+        for (const [sx, sy] of [
+          [x0 + inset, y0 + inset],
+          [x1 - inset, y0 + inset],
+          [x0 + inset, y1 - inset],
+          [x1 - inset, y1 - inset],
+        ]) {
+          ctx.fillRect(sx - sq * 0.5, sy - sq * 0.5, sq, sq);
+        }
       }
       ctx.restore();
+
+      // 6. Ch 2 Snare: Crisp diagonal zig-zag architectural bars ("Kira Kira Zig Zag")
+      for (const z of this.zigzags) {
+        const fade = Math.max(0, 1 - z.life / z.maxLife);
+        ctx.save();
+        ctx.translate(z.x, z.y);
+        ctx.rotate(z.angle);
+        ctx.strokeStyle = palette.accents[z.colorIdx % palette.accents.length];
+        ctx.lineWidth = z.lineWidth;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'miter';
+        ctx.globalAlpha = fade;
+        ctx.beginPath();
+        const halfLen = z.length * 0.5;
+        for (let i = 0; i <= z.segments; i++) {
+          const px = -halfLen + (i / z.segments) * z.length;
+          const py = (i % 2 === 0 ? -1 : 1) * z.amp * fade;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 7. Ch 4 Sample: Rotating Bauhaus split semi-circle / wedge stamps
+      for (const s of this.stamps) {
+        const t = s.life / s.maxLife;
+        const alpha = Math.sin(Math.min(1, t) * Math.PI) * 0.9;
+        ctx.save();
+        ctx.translate(s.x, s.y);
+        ctx.rotate(s.angle);
+        ctx.globalAlpha = alpha;
+        const accent = palette.accents[s.colorIdx % palette.accents.length];
+
+        if (s.kind === 0) {
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.arc(0, 0, s.size, 0, Math.PI);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = palette.ink;
+          ctx.lineWidth = 2 * this.strokeScale;
+          ctx.beginPath();
+          ctx.arc(0, 0, s.size, Math.PI, Math.PI * 2);
+          ctx.stroke();
+        } else if (s.kind === 1) {
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.arc(0, 0, s.size, 0, Math.PI * 1.5);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2.6 * this.strokeScale;
+          ctx.beginPath();
+          ctx.arc(0, 0, s.size * 0.85, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-s.size, 0);
+          ctx.lineTo(s.size, 0);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     // Subtle 16-step OP-Z horizontal tick rail (step 0 leftmost .. step 15 rightmost)
@@ -1037,136 +1077,138 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
     ctx.restore();
 
-    const activeLead = this.leadSlots.filter((s) => s.active);
-    const activeArp = this.arpSlots.filter((s) => s.active);
+    if (!this.synthsMuted) {
+      const activeLead = this.leadSlots.filter((s) => s.active);
+      const activeArp = this.arpSlots.filter((s) => s.active);
 
-    // Whisper-thin vertical harmonic tie-lines ONLY where Lead & Arp share the exact same step column
-    ctx.save();
-    ctx.strokeStyle = palette.guide;
-    ctx.lineWidth = 1.0 * this.strokeScale;
-    ctx.globalAlpha = 0.45;
-    for (let i = 0; i < STEP_COUNT; i++) {
-      const leadSlot = this.leadSlots[i];
-      const arpSlot = this.arpSlots[i];
-      if (!leadSlot.active || !arpSlot.active) continue;
-      const px = padX + (i / (STEP_COUNT - 1)) * spanX;
-      ctx.beginPath();
-      ctx.moveTo(px, leadSlot.yCurrent * h);
-      ctx.lineTo(px, arpSlot.yCurrent * h);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // 8. Ch 6 Lead: Clean straight 16-step polygraph trace & solid circular pins
-    if (activeLead.length > 0) {
+      // Whisper-thin vertical harmonic tie-lines ONLY where Lead & Arp share the exact same step column
       ctx.save();
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      if (activeLead.length > 1) {
-        ctx.strokeStyle = palette.ink;
-        ctx.lineWidth = 2.1 * this.strokeScale;
-        ctx.globalAlpha = 0.86;
+      ctx.strokeStyle = palette.guide;
+      ctx.lineWidth = 1.0 * this.strokeScale;
+      ctx.globalAlpha = 0.45;
+      for (let i = 0; i < STEP_COUNT; i++) {
+        const leadSlot = this.leadSlots[i];
+        const arpSlot = this.arpSlots[i];
+        if (!leadSlot.active || !arpSlot.active) continue;
+        const px = padX + (i / (STEP_COUNT - 1)) * spanX;
         ctx.beginPath();
-        for (let i = 0; i < activeLead.length; i++) {
-          const slot = activeLead[i];
-          const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
-          const py = slot.yCurrent * h;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
+        ctx.moveTo(px, leadSlot.yCurrent * h);
+        ctx.lineTo(px, arpSlot.yCurrent * h);
         ctx.stroke();
-      }
-
-      for (const slot of activeLead) {
-        const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
-        const py = slot.yCurrent * h;
-        const fresh = Math.max(0, 1 - slot.age * 0.45);
-        const accent = palette.accents[slot.colorIdx % palette.accents.length];
-        const pinR = minDim * (0.0055 + fresh * 0.0065);
-        ctx.globalAlpha = 0.94;
-        ctx.fillStyle = fresh > 0.2 ? accent : palette.ink;
-        ctx.beginPath();
-        ctx.arc(px, py, pinR, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (slot.age < 0.28) {
-          const ringT = slot.age / 0.28;
-          ctx.save();
-          ctx.strokeStyle = accent;
-          ctx.globalAlpha = (1 - ringT) * 0.72;
-          ctx.lineWidth = (2.0 - ringT * 1.1) * this.strokeScale;
-          ctx.beginPath();
-          ctx.arc(px, py, pinR * (1.2 + ringT * 2.0), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
       }
       ctx.restore();
-    }
 
-    // 9. Ch 7 Arp: Companion straight dashed 16-step polygraph trace & clean paper-cored ringed pins
-    if (activeArp.length > 0) {
-      ctx.save();
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      if (activeArp.length > 1) {
-        const lastArpColor = activeArp[activeArp.length - 1]?.colorIdx ?? 1;
-        ctx.strokeStyle = palette.accents[(lastArpColor + 1) % palette.accents.length];
-        ctx.lineWidth = 1.8 * this.strokeScale;
-        ctx.globalAlpha = 0.85;
-        ctx.setLineDash([8 * this.strokeScale, 5 * this.strokeScale]);
-        ctx.beginPath();
-        for (let i = 0; i < activeArp.length; i++) {
-          const slot = activeArp[i];
+      // 8. Ch 6 Lead: Clean straight 16-step polygraph trace & solid circular pins
+      if (activeLead.length > 0) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        if (activeLead.length > 1) {
+          ctx.strokeStyle = palette.ink;
+          ctx.lineWidth = 2.1 * this.strokeScale;
+          ctx.globalAlpha = 0.86;
+          ctx.beginPath();
+          for (let i = 0; i < activeLead.length; i++) {
+            const slot = activeLead[i];
+            const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+            const py = slot.yCurrent * h;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+
+        for (const slot of activeLead) {
           const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
           const py = slot.yCurrent * h;
-          if (i === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-
-      for (const slot of activeArp) {
-        const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
-        const py = slot.yCurrent * h;
-        const fresh = Math.max(0, 1 - slot.age * 0.45);
-        const accent = palette.accents[(slot.colorIdx + 1) % palette.accents.length];
-        const pinR = minDim * (0.006 + fresh * 0.0065);
-
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = palette.paper;
-        ctx.beginPath();
-        ctx.arc(px, py, pinR, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.globalAlpha = 0.94;
-        ctx.strokeStyle = fresh > 0.15 ? accent : palette.ink;
-        ctx.lineWidth = 1.9 * this.strokeScale;
-        ctx.beginPath();
-        ctx.arc(px, py, pinR, 0, Math.PI * 2);
-        ctx.stroke();
-
-        if (fresh > 0.25) {
-          ctx.fillStyle = accent;
+          const fresh = Math.max(0, 1 - slot.age * 0.45);
+          const accent = palette.accents[slot.colorIdx % palette.accents.length];
+          const pinR = minDim * (0.0055 + fresh * 0.0065);
+          ctx.globalAlpha = 0.94;
+          ctx.fillStyle = fresh > 0.2 ? accent : palette.ink;
           ctx.beginPath();
-          ctx.arc(px, py, pinR * 0.4, 0, Math.PI * 2);
+          ctx.arc(px, py, pinR, 0, Math.PI * 2);
           ctx.fill();
+
+          if (slot.age < 0.28) {
+            const ringT = slot.age / 0.28;
+            ctx.save();
+            ctx.strokeStyle = accent;
+            ctx.globalAlpha = (1 - ringT) * 0.72;
+            ctx.lineWidth = (2.0 - ringT * 1.1) * this.strokeScale;
+            ctx.beginPath();
+            ctx.arc(px, py, pinR * (1.2 + ringT * 2.0), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+
+      // 9. Ch 7 Arp: Companion straight dashed 16-step polygraph trace & clean paper-cored ringed pins
+      if (activeArp.length > 0) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        if (activeArp.length > 1) {
+          const lastArpColor = activeArp[activeArp.length - 1]?.colorIdx ?? 1;
+          ctx.strokeStyle = palette.accents[(lastArpColor + 1) % palette.accents.length];
+          ctx.lineWidth = 1.8 * this.strokeScale;
+          ctx.globalAlpha = 0.85;
+          ctx.setLineDash([8 * this.strokeScale, 5 * this.strokeScale]);
+          ctx.beginPath();
+          for (let i = 0; i < activeArp.length; i++) {
+            const slot = activeArp[i];
+            const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+            const py = slot.yCurrent * h;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
         }
 
-        if (slot.age < 0.28) {
-          const ringT = slot.age / 0.28;
-          ctx.save();
-          ctx.strokeStyle = accent;
-          ctx.globalAlpha = (1 - ringT) * 0.72;
-          ctx.lineWidth = (2.0 - ringT * 1.1) * this.strokeScale;
+        for (const slot of activeArp) {
+          const px = padX + (slot.step / (STEP_COUNT - 1)) * spanX;
+          const py = slot.yCurrent * h;
+          const fresh = Math.max(0, 1 - slot.age * 0.45);
+          const accent = palette.accents[(slot.colorIdx + 1) % palette.accents.length];
+          const pinR = minDim * (0.006 + fresh * 0.0065);
+
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = palette.paper;
           ctx.beginPath();
-          ctx.arc(px, py, pinR * (1.25 + ringT * 2.1), 0, Math.PI * 2);
+          ctx.arc(px, py, pinR, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.globalAlpha = 0.94;
+          ctx.strokeStyle = fresh > 0.15 ? accent : palette.ink;
+          ctx.lineWidth = 1.9 * this.strokeScale;
+          ctx.beginPath();
+          ctx.arc(px, py, pinR, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.restore();
+
+          if (fresh > 0.25) {
+            ctx.fillStyle = accent;
+            ctx.beginPath();
+            ctx.arc(px, py, pinR * 0.4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          if (slot.age < 0.28) {
+            const ringT = slot.age / 0.28;
+            ctx.save();
+            ctx.strokeStyle = accent;
+            ctx.globalAlpha = (1 - ringT) * 0.72;
+            ctx.lineWidth = (2.0 - ringT * 1.1) * this.strokeScale;
+            ctx.beginPath();
+            ctx.arc(px, py, pinR * (1.25 + ringT * 2.1), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
         }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // 10. Subtle Tape Ch 11 drafting margin indicator & discrete sync badge

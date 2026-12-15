@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
+import type { MidiCCEvent, MidiNoteEvent, MuteSnapshot, TapeSnapshot } from '../midi/types';
 import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 
 const RING_COUNT = 28;
@@ -695,6 +695,34 @@ export class BardoCrossingScene implements VisualizerScene {
         BARDO_PALETTES.length - 1,
         Math.floor(event.value * BARDO_PALETTES.length),
       );
+    }
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    this.percShardMesh.visible = !mutes.drumsMuted;
+    this.monolithMesh.visible = !mutes.drumsMuted;
+    if (mutes.drumsMuted) {
+      this.kickWave = 0;
+      this.snareSpin = 0;
+      this.percGlint = 0;
+      this.sampleWarp = 0;
+      this.sampleSculpt = 0;
+      this.monolithFlip = 0;
+      this.shardEnergy.fill(0);
+    }
+
+    this.leadStarGroup.visible = !mutes.synthsMuted;
+    this.outerRailMesh.visible = !mutes.synthsMuted;
+    this.cometMesh.visible = !mutes.synthsMuted;
+    for (const m of this.ribbonMeshes) {
+      m.visible = !mutes.synthsMuted;
+    }
+    if (mutes.synthsMuted) {
+      this.bassBreath = 0;
+      this.leadPulse = 0;
+      this.arpLinesPulse = 0;
+      this.railEnergy.fill(0);
+      this.ringArpPulse.fill(0);
     }
   }
 
