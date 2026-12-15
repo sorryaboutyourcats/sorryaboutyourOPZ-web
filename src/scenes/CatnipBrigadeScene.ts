@@ -255,7 +255,8 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private readonly skyMat: THREE.ShaderMaterial;
   private readonly orbMat: THREE.MeshBasicMaterial;
   private readonly orbHaloMat: THREE.MeshBasicMaterial;
-  private readonly lawnStripeMat: THREE.MeshStandardMaterial;
+  private readonly laneGroundMat: THREE.MeshStandardMaterial;
+  private readonly laneRailMat: THREE.MeshBasicMaterial;
   private readonly leadLinesMatL: THREE.ShaderMaterial;
   private readonly leadLinesMatR: THREE.ShaderMaterial;
 
@@ -410,15 +411,28 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
     const lawnGeo = new THREE.PlaneGeometry(42, 48);
     lawnGeo.rotateX(-Math.PI / 2);
-    this.lawnStripeMat = new THREE.MeshStandardMaterial({
-      color: 0x133324,
-      roughness: 0.92,
-      metalness: 0.04,
+    const lawnMat = new THREE.MeshStandardMaterial({
+      color: 0x0f271c,
+      roughness: 0.94,
+      metalness: 0.02,
     });
-    const lawn = new THREE.Mesh(lawnGeo, this.lawnStripeMat);
+    const lawn = new THREE.Mesh(lawnGeo, lawnMat);
     lawn.position.set(0, -0.02, -4);
     this.vrBackdropGroup.add(lawn);
-    this.disposables.push(lawnGeo, this.lawnStripeMat);
+    this.disposables.push(lawnGeo, lawnMat);
+
+    // Darkened charcoal inner ground strictly covering the 4 mowing lanes (x in [-4.2, +4.2])
+    const laneGroundGeo = new THREE.PlaneGeometry(8.4, 48);
+    laneGroundGeo.rotateX(-Math.PI / 2);
+    this.laneGroundMat = new THREE.MeshStandardMaterial({
+      color: 0x111519,
+      roughness: 0.88,
+      metalness: 0.08,
+    });
+    const laneGround = new THREE.Mesh(laneGroundGeo, this.laneGroundMat);
+    laneGround.position.set(0, -0.004, -4);
+    this.vrBackdropGroup.add(laneGround);
+    this.disposables.push(laneGroundGeo, this.laneGroundMat);
 
     // Horizon hill at -Z
     const hillGeo = new THREE.SphereGeometry(18, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.5);
@@ -467,17 +481,17 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.worldRoot.add(this.vrBackdropGroup);
 
     // Subtle AR/Desktop mowing lane runner lines matching 2.10 lane grid
-    const laneRailGeo = new THREE.PlaneGeometry(0.07, 18);
+    const laneRailGeo = new THREE.PlaneGeometry(0.07, 36);
     laneRailGeo.rotateX(-Math.PI / 2);
-    const laneRailMat = new THREE.MeshBasicMaterial({
+    this.laneRailMat = new THREE.MeshBasicMaterial({
       color: 0x4ade80,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.24,
     });
-    this.disposables.push(laneRailGeo, laneRailMat);
+    this.disposables.push(laneRailGeo, this.laneRailMat);
     for (const lx of [-4.2, -2.1, 0, 2.1, 4.2]) {
-      const rail = new THREE.Mesh(laneRailGeo, laneRailMat);
-      rail.position.set(lx, 0.005, -2.5);
+      const rail = new THREE.Mesh(laneRailGeo, this.laneRailMat);
+      rail.position.set(lx, 0.006, -5.0);
       this.worldRoot.add(rail);
     }
 
@@ -1433,6 +1447,8 @@ export class CatnipBrigadeScene implements VisualizerScene {
     }
     this.pollenMesh.instanceMatrix.needsUpdate = true;
 
+    this.laneRailMat.opacity = 0.24 + Math.min(0.32, this.bassWarmth * 0.24);
+
     // Dreamy soft psychedelic Arp aurora sky, moon halo, fog & sleepy cat
     if (this.vrBackdropGroup.visible) {
       const su = this.skyMat.uniforms;
@@ -1441,7 +1457,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       su.uArpEnergy.value = this.arpEnergy;
       su.uArpFlow.value = this.arpFlow;
       su.uChordHue.value = this.chordHue;
-      su.uBassWarmth.value = this.bassWarmth;
+      su.uBassWarmth.value = 0;
 
       const breath = 1 + Math.sin(elapsed * 1.1) * 0.04 + this.bassWarmth * 0.06;
       this.sleepyCatGroup.scale.set(1, breath, 1);
@@ -1449,7 +1465,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       this.orbMat.color.setHSL((this.arpHue + 0.12) % 1, 0.55, 0.78);
       this.orbHaloMat.color.setHSL(this.arpHue, 0.72, 0.72);
       this.orbHaloMat.opacity = 0.16 + this.arpEnergy * 0.34;
-      this.lawnStripeMat.emissive.setHSL(0.36, 0.65, 0.04 + this.bassWarmth * 0.06);
+      this.laneGroundMat.emissive.setHSL(0.4, 0.68, Math.min(0.2, this.bassWarmth * 0.15));
 
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.skyFogTarget.setHSL(this.arpHue, 0.38, 0.12);
