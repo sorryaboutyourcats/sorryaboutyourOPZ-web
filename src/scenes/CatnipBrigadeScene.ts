@@ -65,6 +65,81 @@ const SKY_FRAG = /* glsl */ `
   }
 `;
 
+const LEAD_LINES_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const LEAD_LINES_FRAG = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+
+  uniform float uTime;
+  uniform float uScroll;
+  uniform float uEnergy;
+  uniform float uHue;
+  uniform float uPrevHue;
+  uniform float uPitch;
+  uniform float uPattern;
+  uniform float uPulse;
+  uniform float uSide;
+  uniform float uSideBoost;
+
+  vec3 neonHue(float h) {
+    return 0.54 + 0.44 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67)));
+  }
+
+  void main() {
+    float d = (uSide < 0.0) ? (1.0 - vUv.x) : vUv.x;
+    float xDist = d * 12.2;
+    float zCoord = vUv.y * 32.0 + uScroll;
+
+    float mask = smoothstep(0.0, 0.04, d)
+               * (1.0 - smoothstep(0.68, 1.0, d))
+               * smoothstep(0.0, 0.12, vUv.y)
+               * (1.0 - smoothstep(0.78, 1.0, vUv.y));
+
+    float density = 1.6 + uPitch * 1.6;
+    float flowA = sin(zCoord * 0.46 + uTime * 1.4 + uSide * 0.8) * (0.9 + uEnergy * 0.55)
+                + cos(xDist * 0.55 - zCoord * 0.24 - uTime * 1.1) * 0.65;
+    float phaseA = xDist * density + flowA * 1.65;
+    float coreA = pow(max(0.0001, abs(cos(phaseA))), 14.0);
+    float haloA = pow(max(0.0001, abs(cos(phaseA))), 4.0);
+
+    float pPhase = 0.0;
+    if (uPattern < 0.5) {
+      pPhase = (xDist * 1.85 - zCoord * 0.82) * 1.35 + sin(xDist * 1.2 + uTime * 1.8) * 1.1;
+    } else if (uPattern < 1.5) {
+      pPhase = (xDist * 1.45 + abs(sin(zCoord * 0.38)) * 2.6) * 1.45 + sin(uTime * 2.2) * 0.6;
+    } else if (uPattern < 2.5) {
+      pPhase = length(vec2(xDist * 0.9, mod(zCoord + 4.0, 8.0) - 4.0)) * (2.2 + uPitch) - uTime * 2.4;
+    } else {
+      pPhase = (xDist * 2.2 + sin(zCoord * 0.65 - uTime * 2.0) * 1.8) * 1.15;
+    }
+    float coreB = pow(max(0.0001, abs(cos(pPhase))), 12.0);
+    float haloB = pow(max(0.0001, abs(cos(pPhase))), 3.5);
+
+    float railGlow = exp(-pow((d - 0.045) * 32.0, 2.0)) * (0.55 + uEnergy * 0.55);
+    float waveFront = exp(-pow((d - uPulse * 1.1) * 8.5, 2.0)) * (1.0 - smoothstep(0.6, 1.15, uPulse));
+
+    float lineVal = (coreA * 1.05 + haloA * 0.32) * (0.42 + uEnergy * 0.9)
+                  + (coreB * 0.85 + haloB * 0.25) * (0.28 + uEnergy * 0.85)
+                  + railGlow * 0.75
+                  + waveFront * 1.15 * max(0.25, uEnergy);
+
+    vec3 colA = neonHue(fract(uHue + d * 0.32 + sin(zCoord * 0.14) * 0.12));
+    vec3 colB = neonHue(fract(uPrevHue + 0.38 - d * 0.24 + uTime * 0.08));
+    vec3 col = mix(colA, colB, clamp(coreB * 0.75 + waveFront * 0.5, 0.0, 1.0));
+
+    float sideGain = 0.78 + 0.35 * clamp(uSide * uSideBoost, -0.4, 1.0);
+    float alpha = clamp(lineVal * mask * sideGain * (0.38 + uEnergy * 0.62), 0.0, 0.95);
+    gl_FragColor = vec4(col * alpha * 1.25, alpha);
+  }
+`;
+
 interface CatPreset {
   name: string;
   furHex: number;
@@ -80,7 +155,7 @@ const CAT_PRESETS: readonly CatPreset[] = [
     furHex: 0xe57a29,
     secondaryHex: 0xfff7ed,
     earInnerHex: 0xf4a7b9,
-    mowerHex: 0x10b981, // 1st cat = green mower
+    mowerHex: 0x22d14a, // 1st cat = green mower
     accessory: 'bandana',
   },
   {
@@ -181,6 +256,8 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private readonly orbMat: THREE.MeshBasicMaterial;
   private readonly orbHaloMat: THREE.MeshBasicMaterial;
   private readonly lawnStripeMat: THREE.MeshStandardMaterial;
+  private readonly leadLinesMatL: THREE.ShaderMaterial;
+  private readonly leadLinesMatR: THREE.ShaderMaterial;
 
   // Instanced catnip stalks & blossom clusters
   private readonly catnipLeafMesh: THREE.InstancedMesh;
@@ -246,6 +323,14 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private chordTwistDir = 1;
   private leadShimmer = 0;
   private leadHue = 0.14;
+  private leadPrevHue = 0.62;
+  private leadPitch = 0.5;
+  private leadPattern = 0;
+  private leadGroundEnergy = 0.06;
+  private leadGroundSmoothed = 0.06;
+  private leadPulseAge = 2.0;
+  private leadSideBias = 1.0;
+  private groundScroll = 0;
   private leadActiveLane = 0;
   private leadLaneGlow = 0;
   private arpEnergy = 0.25;
@@ -264,12 +349,44 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.camera.position.set(5.8, 4.1, 8.8);
     this.camera.lookAt(this.camLookAt);
 
-    const hemi = new THREE.HemisphereLight(0xc4b5fd, 0x164e34, 0.95);
-    const sun = new THREE.DirectionalLight(0xfff1d6, 2.25);
+    const hemi = new THREE.HemisphereLight(0xeef2f6, 0x1a4d34, 0.85);
+    const sun = new THREE.DirectionalLight(0xfff4dc, 2.3);
     sun.position.set(7, 13, 6);
-    const rim = new THREE.DirectionalLight(0x38bdf8, 0.9);
+    const rim = new THREE.DirectionalLight(0xdff2ec, 0.34);
     rim.position.set(-9, 5, -10);
     this.worldRoot.add(hemi, sun, rim);
+
+    const leadLinesGeo = new THREE.PlaneGeometry(12.2, 32);
+    leadLinesGeo.rotateX(-Math.PI / 2);
+    const makeLeadLinesMat = (side: number): THREE.ShaderMaterial =>
+      new THREE.ShaderMaterial({
+        vertexShader: LEAD_LINES_VERT,
+        fragmentShader: LEAD_LINES_FRAG,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uTime: { value: 0 },
+          uScroll: { value: 0 },
+          uEnergy: { value: this.leadGroundSmoothed },
+          uHue: { value: this.leadHue },
+          uPrevHue: { value: this.leadPrevHue },
+          uPitch: { value: this.leadPitch },
+          uPattern: { value: this.leadPattern },
+          uPulse: { value: this.leadPulseAge },
+          uSide: { value: side },
+          uSideBoost: { value: this.leadSideBias },
+        },
+      });
+    this.leadLinesMatL = makeLeadLinesMat(-1.0);
+    this.leadLinesMatR = makeLeadLinesMat(1.0);
+    const leadPlaneL = new THREE.Mesh(leadLinesGeo, this.leadLinesMatL);
+    leadPlaneL.position.set(-10.45, 0.016, -5.5);
+    const leadPlaneR = new THREE.Mesh(leadLinesGeo, this.leadLinesMatR);
+    leadPlaneR.position.set(10.45, 0.016, -5.5);
+    this.worldRoot.add(leadPlaneL, leadPlaneR);
+    this.disposables.push(leadLinesGeo, this.leadLinesMatL, this.leadLinesMatR);
 
     // VR/Desktop backdrop: seamless soft psychedelic Arp aurora sky dome, rolling lawn, distant hill, sleepy cat
     const skyGeo = new THREE.SphereGeometry(64, 36, 24);
@@ -592,8 +709,8 @@ export class CatnipBrigadeScene implements VisualizerScene {
     });
     const mowerDeckMat = new THREE.MeshStandardMaterial({
       color: preset.mowerHex,
-      roughness: 0.32,
-      metalness: 0.35,
+      roughness: 0.5,
+      metalness: 0.14,
       flatShading: true,
     });
     const silverMat = new THREE.MeshStandardMaterial({
@@ -1035,9 +1152,18 @@ export class CatnipBrigadeScene implements VisualizerScene {
         break;
       }
       case 6: {
-        // Lead: pitch-differentiated rings/comets/pillars/stars + cat groove + lane flower shimmer
+        // Lead: pitch-differentiated rings/comets/pillars/stars + cat groove + trippy flank ground lines
         this.leadShimmer = Math.min(1.5, this.leadShimmer + 1.1 * vel);
+        this.leadPrevHue = this.leadHue;
         this.leadHue = (event.note % 12) / 12;
+        this.leadPitch = (event.note % 24) / 23;
+        this.leadPattern = event.note % 4;
+        this.leadGroundEnergy = Math.min(
+          1.35,
+          Math.max(this.leadGroundEnergy, 0.65) + 0.65 * vel,
+        );
+        this.leadPulseAge = 0;
+        this.leadSideBias = event.note % 2 === 0 ? -1 : 1;
         this.leadActiveLane = event.note % this.cats.length;
         this.leadLaneGlow = 1.0;
         this.cats[this.leadActiveLane].leadGroove = 1.0;
@@ -1134,10 +1260,27 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const dir = Math.abs(this.tapeSpeed) < 0.02 ? 0 : Math.sign(this.tapeSpeed);
     const travel = safeDt * this.marchSpeed * dir;
 
+    this.groundScroll += travel;
     this.bladeBoost = Math.max(0, this.bladeBoost - safeDt * 3.0);
     this.bassWarmth = Math.max(0, this.bassWarmth - safeDt * 2.2);
     this.leadShimmer = Math.max(0, this.leadShimmer - safeDt * 2.5);
     this.leadLaneGlow = Math.max(0, this.leadLaneGlow - safeDt * 1.9);
+    this.leadGroundEnergy = Math.max(0.05, this.leadGroundEnergy - safeDt * 0.72);
+    this.leadGroundSmoothed +=
+      (this.leadGroundEnergy - this.leadGroundSmoothed) * Math.min(1, safeDt * 12);
+    this.leadPulseAge = Math.min(2.0, this.leadPulseAge + safeDt * 1.15);
+    for (const mat of [this.leadLinesMatL, this.leadLinesMatR]) {
+      const lu = mat.uniforms;
+      lu.uTime.value = elapsed;
+      lu.uScroll.value = this.groundScroll;
+      lu.uEnergy.value = this.leadGroundSmoothed;
+      lu.uHue.value = this.leadHue;
+      lu.uPrevHue.value = this.leadPrevHue;
+      lu.uPitch.value = this.leadPitch;
+      lu.uPattern.value = this.leadPattern;
+      lu.uPulse.value = this.leadPulseAge;
+      lu.uSideBoost.value = this.leadSideBias;
+    }
     this.chordBloom = Math.max(0, this.chordBloom - safeDt * 1.4);
 
     this.chordTripEnergy = Math.max(0, this.chordTripEnergy - safeDt * 0.55);

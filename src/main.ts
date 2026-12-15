@@ -82,7 +82,7 @@ function bootstrap(): void {
     {
       id: 'mario',
       key: '1',
-      label: 'Mario & Friend',
+      label: 'Mario & Friends',
       title: marioScene.name,
       description: marioScene.description,
     },

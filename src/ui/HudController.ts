@@ -121,7 +121,7 @@ export class HudController {
         <span>OP-Z</span>
       </h1>
       <span class="pill-sep"></span>
-      <span class="pill-mode-label" id="hud-pill-mode">1 · Mario & Friend</span>
+      <span class="pill-mode-label" id="hud-pill-mode">1 · Mario & Friends</span>
       <button type="button" class="pill-btn" id="hud-toggle-btn" title="Toggle HUD (Tab)">Hide HUD [Tab]</button>
     `;
     this.root.appendChild(pill);

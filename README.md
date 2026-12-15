@@ -19,7 +19,7 @@ Open `http://localhost:5173` in Brave/Chrome.
 
 | Key | Mode | Notes |
 | --- | --- | --- |
-| `1` | **Mario & Friend** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
+| `1` | **Mario & Friends** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
 | `2` | **Mow Meow** | Low-poly cats pushing wide mowers through Chord-warped catnip beds beneath a dreamy Arp aurora sky (Native VR & AR) |
 | `3` | **Tunnel** | Seamless 360° Panoramical-inspired crossing tunnel, Perc shards, Sample monoliths, Arp outer rails & 3D Lead ribbons (Native VR & AR) |
 | `4` | **Kirapoly** | Processing-inspired paper-and-ink 16-step MIDI-clock-synced polygraph (homage to I Am Robot and Proud) |
