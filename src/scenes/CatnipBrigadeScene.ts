@@ -3,8 +3,9 @@ import type { MidiCCEvent, MidiNoteEvent, TapeSnapshot } from '../midi/types';
 import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 
 const CATNIP_COUNT = 680;
-const CLIPPING_COUNT = 160;
+const CLIPPING_COUNT = 520;
 const POLLEN_COUNT = 72;
+const LEAD_POOL_SIZE = 10;
 const LANE_XS = [-3.15, -1.05, 1.05, 3.15] as const;
 const SCROLL_Z_MIN = -22;
 const SCROLL_Z_MAX = 12;
@@ -79,7 +80,7 @@ const CAT_PRESETS: readonly CatPreset[] = [
     furHex: 0xe57a29,
     secondaryHex: 0xfff7ed,
     earInnerHex: 0xf4a7b9,
-    mowerHex: 0xe11d48,
+    mowerHex: 0x10b981, // 1st cat = green mower
     accessory: 'bandana',
   },
   {
@@ -87,7 +88,7 @@ const CAT_PRESETS: readonly CatPreset[] = [
     furHex: 0x1e2028,
     secondaryHex: 0xf8fafc,
     earInnerHex: 0xf4a7b9,
-    mowerHex: 0x0ea5e9,
+    mowerHex: 0x0ea5e9, // 2nd cat = blue mower
     accessory: 'tophat',
   },
   {
@@ -95,7 +96,7 @@ const CAT_PRESETS: readonly CatPreset[] = [
     furHex: 0xfaf5ee,
     secondaryHex: 0xd97724,
     earInnerHex: 0xf4a7b9,
-    mowerHex: 0x10b981,
+    mowerHex: 0xfacc15, // 3rd cat = yellow mower
     accessory: 'glasses',
   },
   {
@@ -103,7 +104,7 @@ const CAT_PRESETS: readonly CatPreset[] = [
     furHex: 0xb8a9d9,
     secondaryHex: 0x6d5c94,
     earInnerHex: 0xf9a8d4,
-    mowerHex: 0xf59e0b,
+    mowerHex: 0xe11d48, // 4th cat = red mower
     accessory: 'stripedhat',
   },
 ];
@@ -118,7 +119,7 @@ interface CatRig {
   armR: THREE.Group;
   tailSegments: THREE.Group[];
   mowerGroup: THREE.Group;
-  bladeMesh: THREE.Mesh;
+  bladePivot: THREE.Group;
   wheels: THREE.Mesh[];
   laneX: number;
   baseZ: number;
@@ -127,6 +128,7 @@ interface CatRig {
   hopY: number;
   turbo: number;
   tiltImpulse: number;
+  leadGroove: number;
 }
 
 interface ClippingParticle {
@@ -143,12 +145,26 @@ interface ClippingParticle {
   maxLife: number;
 }
 
+interface LeadFxParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  hue: number;
+  scaleBase: number;
+  life: number;
+  maxLife: number;
+}
+
 export class CatnipBrigadeScene implements VisualizerScene {
   readonly id = 'catnipbrigade' as const;
   readonly keyBinding = '2';
   readonly name = 'Mow Meow';
   readonly description =
-    'EyeToys-inspired cats pushing wide mowers through undulating catnip beds beneath a dreamy Arp aurora sky (VR/AR ready)';
+    'EyeToys-inspired cats pushing chunky wide mowers through catnip beds with expressive Lead light shows and dreamy Arp skies (VR/AR ready)';
   readonly supportsNativeXr = true;
 
   readonly scene = new THREE.Scene();
@@ -176,18 +192,40 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private readonly nipCut = new Float32Array(CATNIP_COUNT); // 0 = tall, 1 = cleanly mowed
   private readonly nipPhase = new Float32Array(CATNIP_COUNT);
   private readonly nipBaseColor = new THREE.Color(0x22c55e);
-  private readonly nipRegrowColor = new THREE.Color(0x86efac);
+  private readonly nipStubColor = new THREE.Color(0x4ade80);
   private readonly flowerBaseColor = new THREE.Color(0xc084fc);
   private readonly flowerGlowColor = new THREE.Color(0xf0abfc);
   private readonly tripColor = new THREE.Color();
   private readonly tempColor = new THREE.Color();
   private readonly skyFogTarget = new THREE.Color(0x101827);
 
-  // Mowed grass/catnip clippings particles
+  // Mowed grass/catnip shard particles (520 emerald/lime/lavender triangular blades)
   private readonly clippingMesh: THREE.InstancedMesh;
   private readonly clippingDummy = new THREE.Object3D();
   private readonly clippings: ClippingParticle[] = [];
   private clippingCursor = 0;
+  private readonly shardPalette = [
+    new THREE.Color(0x22c55e),
+    new THREE.Color(0x84cc16),
+    new THREE.Color(0x4ade80),
+    new THREE.Color(0x16a34a),
+    new THREE.Color(0xc084fc),
+  ];
+
+  // Expressive pitch-differentiated Lead FX pools (rings, comets, beams, stars)
+  private readonly leadRingMesh: THREE.InstancedMesh;
+  private readonly leadCometMesh: THREE.InstancedMesh;
+  private readonly leadBeamMesh: THREE.InstancedMesh;
+  private readonly leadStarMesh: THREE.InstancedMesh;
+  private readonly leadRings: LeadFxParticle[] = [];
+  private readonly leadComets: LeadFxParticle[] = [];
+  private readonly leadBeams: LeadFxParticle[] = [];
+  private readonly leadStars: LeadFxParticle[] = [];
+  private leadRingCursor = 0;
+  private leadCometCursor = 0;
+  private leadBeamCursor = 0;
+  private leadStarCursor = 0;
+  private readonly leadDummy = new THREE.Object3D();
 
   // Arp firefly pollen motes
   private readonly pollenMesh: THREE.InstancedMesh;
@@ -197,15 +235,19 @@ export class CatnipBrigadeScene implements VisualizerScene {
   // Dynamics & CC controls
   private xrMode: XrSessionMode = 'none';
   private marchSpeed = 3.4;
-  private regrowthRate = 0.22;
+  private regrowthRate = 0.0;
   private bladeBoost = 0;
   private bassWarmth = 0;
   private chordBloom = 0;
   private chordHue = 0.78;
   private chordTripEnergy = 0;
+  private chordTripSmoothed = 0;
   private chordTripPhase = 0;
   private chordTwistDir = 1;
   private leadShimmer = 0;
+  private leadHue = 0.14;
+  private leadActiveLane = 0;
+  private leadLaneGlow = 0;
   private arpEnergy = 0.25;
   private arpHue = 0.56;
   private arpTargetHue = 0.56;
@@ -307,7 +349,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
     this.worldRoot.add(this.vrBackdropGroup);
 
-    // Subtle AR/Desktop mowing lane runner lines matching widened 2.10 lane grid (stays visible in AR!)
+    // Subtle AR/Desktop mowing lane runner lines matching 2.10 lane grid
     const laneRailGeo = new THREE.PlaneGeometry(0.07, 18);
     laneRailGeo.rotateX(-Math.PI / 2);
     const laneRailMat = new THREE.MeshBasicMaterial({
@@ -322,7 +364,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       this.worldRoot.add(rail);
     }
 
-    // Build 4 upright faceted EyeToys cats + wide push mowers all facing & mowing along -Z
+    // Build 4 upright faceted EyeToys cats + chunky wide push mowers facing -Z
     CAT_PRESETS.forEach((preset, idx) => {
       const rig = this.buildCatAndMowerRig(preset, idx);
       this.cats.push(rig);
@@ -355,11 +397,12 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.disposables.push(leafGeo, leafMat, flowerGeo, flowerMat);
     this.initCatnipField();
 
-    // Green catnip clippings spraying out behind the mowers
-    const clipGeo = new THREE.BoxGeometry(0.07, 0.03, 0.14);
+    // 520 Crisp faceted mowing shards (emerald greens + lavender blossom tips)
+    const clipGeo = new THREE.ConeGeometry(0.065, 0.22, 3);
+    clipGeo.rotateX(Math.PI / 2);
     const clipMat = new THREE.MeshStandardMaterial({
-      color: 0x4ade80,
-      roughness: 0.6,
+      color: 0xffffff,
+      roughness: 0.58,
       flatShading: true,
     });
     this.clippingMesh = new THREE.InstancedMesh(clipGeo, clipMat, CLIPPING_COUNT);
@@ -371,7 +414,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       this.clippings.push({
         active: false,
         x: 0,
-        y: -10,
+        y: -30,
         z: 0,
         vx: 0,
         vy: 0,
@@ -379,13 +422,58 @@ export class CatnipBrigadeScene implements VisualizerScene {
         rot: 0,
         vRot: 0,
         life: 0,
-        maxLife: 0.55,
+        maxLife: 0.6,
       });
-      this.clippingDummy.position.set(0, -10, 0);
+      this.clippingDummy.position.set(0, -30, 0);
       this.clippingDummy.scale.setScalar(0.001);
       this.clippingDummy.updateMatrix();
       this.clippingMesh.setMatrixAt(i, this.clippingDummy.matrix);
+      this.clippingMesh.setColorAt(i, this.shardPalette[0]);
     }
+    if (this.clippingMesh.instanceColor) this.clippingMesh.instanceColor.needsUpdate = true;
+
+    // Lead Ch 6 expressive pools (4 pitch-selected FX shapes)
+    const leadRingGeo = new THREE.TorusGeometry(0.65, 0.055, 8, 28);
+    leadRingGeo.rotateX(Math.PI / 2);
+    const leadRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.leadRingMesh = this.initLeadPool(leadRingGeo, leadRingMat, this.leadRings);
+
+    const leadCometGeo = new THREE.OctahedronGeometry(0.24, 0);
+    const leadCometMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.leadCometMesh = this.initLeadPool(leadCometGeo, leadCometMat, this.leadComets);
+
+    const leadBeamGeo = new THREE.CylinderGeometry(0.32, 0.52, 5.5, 6, 1, true);
+    const leadBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.leadBeamMesh = this.initLeadPool(leadBeamGeo, leadBeamMat, this.leadBeams);
+
+    const leadStarGeo = new THREE.IcosahedronGeometry(0.36, 0);
+    const leadStarMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.leadStarMesh = this.initLeadPool(leadStarGeo, leadStarMat, this.leadStars);
 
     // Arp pollen sparkles floating above catnip rows
     const pollenGeo = new THREE.OctahedronGeometry(0.055, 0);
@@ -401,6 +489,40 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.disposables.push(pollenGeo, pollenMat);
 
     this.scene.add(this.worldRoot);
+  }
+
+  private initLeadPool(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    pool: LeadFxParticle[],
+  ): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geo, mat, LEAD_POOL_SIZE);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.worldRoot.add(mesh);
+    this.disposables.push(geo, mat);
+
+    for (let i = 0; i < LEAD_POOL_SIZE; i++) {
+      pool.push({
+        active: false,
+        x: 0,
+        y: -30,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        hue: 0,
+        scaleBase: 1,
+        life: 0,
+        maxLife: 1,
+      });
+      this.leadDummy.position.set(0, -30, 0);
+      this.leadDummy.scale.setScalar(0.001);
+      this.leadDummy.updateMatrix();
+      mesh.setMatrixAt(i, this.leadDummy.matrix);
+      mesh.setColorAt(i, this.tempColor.setHSL(0.15, 0.95, 0.65));
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    return mesh;
   }
 
   private buildSleepyHillCat(): THREE.Group {
@@ -627,49 +749,62 @@ export class CatnipBrigadeScene implements VisualizerScene {
       tailParent = segPivot;
     }
 
-    // Wide push mower positioned directly ahead (-Z) of the cat to clear nearly all catnip
+    // Chunky, wide-and-deep push mower positioned directly ahead (-Z) of the cat
     const mowerGroup = new THREE.Group();
-    mowerGroup.position.set(0, 0.16, -0.46);
+    mowerGroup.position.set(0, 0.16, -0.64);
     root.add(mowerGroup);
 
-    const deckGeo = new THREE.BoxGeometry(1.84, 0.16, 0.78);
-    const motorGeo = new THREE.CylinderGeometry(0.2, 0.24, 0.18, 8);
-    const chuteGeo = new THREE.BoxGeometry(0.24, 0.1, 0.22);
-    const handleBarGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.66, 6);
+    const deckGeo = new THREE.BoxGeometry(1.84, 0.18, 1.28);
+    const motorGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.2, 8);
+    const chuteGeo = new THREE.BoxGeometry(0.28, 0.12, 0.28);
+    const handleBarGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.74, 6);
     const crossBarGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.52, 6);
-    const wheelGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.08, 12);
+    const wheelGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.1, 12);
     wheelGeo.rotateZ(Math.PI / 2);
-    const bladeGeo = new THREE.BoxGeometry(1.72, 0.025, 0.1);
-    this.disposables.push(deckGeo, motorGeo, chuteGeo, handleBarGeo, crossBarGeo, wheelGeo, bladeGeo);
+    const bladeGeoX = new THREE.BoxGeometry(1.72, 0.025, 0.14);
+    const bladeGeoZ = new THREE.BoxGeometry(0.14, 0.025, 1.12);
+    this.disposables.push(
+      deckGeo,
+      motorGeo,
+      chuteGeo,
+      handleBarGeo,
+      crossBarGeo,
+      wheelGeo,
+      bladeGeoX,
+      bladeGeoZ,
+    );
 
     const deck = new THREE.Mesh(deckGeo, mowerDeckMat);
     const motor = new THREE.Mesh(motorGeo, silverMat);
-    motor.position.set(0, 0.15, -0.02);
+    motor.position.set(0, 0.16, -0.02);
     const chute = new THREE.Mesh(chuteGeo, darkMat);
-    chute.position.set(0.96, 0.02, 0.12);
+    chute.position.set(0.98, 0.03, 0.18);
     chute.rotation.y = -0.35;
     mowerGroup.add(deck, motor, chute);
 
-    const bladeMesh = new THREE.Mesh(bladeGeo, silverMat);
-    bladeMesh.position.y = -0.07;
-    mowerGroup.add(bladeMesh);
+    const bladePivot = new THREE.Group();
+    bladePivot.position.y = -0.08;
+    const bladeA = new THREE.Mesh(bladeGeoX, silverMat);
+    const bladeB = new THREE.Mesh(bladeGeoZ, silverMat);
+    bladePivot.add(bladeA, bladeB);
+    mowerGroup.add(bladePivot);
 
     const stemL = new THREE.Mesh(handleBarGeo, silverMat);
-    stemL.position.set(-0.24, 0.34, 0.48);
-    stemL.rotation.x = 0.72;
+    stemL.position.set(-0.24, 0.35, 0.66);
+    stemL.rotation.x = 0.78;
     const stemR = new THREE.Mesh(handleBarGeo, silverMat);
-    stemR.position.set(0.24, 0.34, 0.48);
-    stemR.rotation.x = 0.72;
+    stemR.position.set(0.24, 0.35, 0.66);
+    stemR.rotation.x = 0.78;
     const grip = new THREE.Mesh(crossBarGeo, darkMat);
     grip.rotation.z = Math.PI / 2;
-    grip.position.set(0, 0.56, 0.7);
+    grip.position.set(0, 0.56, 0.88);
     mowerGroup.add(stemL, stemR, grip);
 
     const wheelOffsets: Array<[number, number, number]> = [
-      [-0.94, -0.02, -0.26],
-      [0.94, -0.02, -0.26],
-      [-0.94, -0.02, 0.26],
-      [0.94, -0.02, 0.26],
+      [-0.95, -0.01, -0.46],
+      [0.95, -0.01, -0.46],
+      [-0.95, -0.01, 0.46],
+      [0.95, -0.01, 0.46],
     ];
     const wheels: THREE.Mesh[] = [];
     for (const [wx, wy, wz] of wheelOffsets) {
@@ -689,7 +824,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       armR,
       tailSegments,
       mowerGroup,
-      bladeMesh,
+      bladePivot,
       wheels,
       laneX,
       baseZ,
@@ -698,6 +833,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       hopY: 0,
       turbo: 0,
       tiltImpulse: 0,
+      leadGroove: 0,
     };
   }
 
@@ -717,20 +853,111 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
   private emitClippings(x: number, y: number, z: number, count: number): void {
     const dirSign = Math.abs(this.tapeSpeed) < 0.04 ? 1 : Math.sign(this.tapeSpeed);
+    let colorDirty = false;
     for (let k = 0; k < count; k++) {
       const c = this.clippings[this.clippingCursor];
+      const slotIdx = this.clippingCursor;
       this.clippingCursor = (this.clippingCursor + 1) % CLIPPING_COUNT;
+      const fromBack = Math.random() < 0.25;
       c.active = true;
-      c.x = x + 0.85 + (Math.random() - 0.3) * 0.2;
-      c.y = y + 0.12;
-      c.z = z + (Math.random() - 0.5) * 0.2;
-      c.vx = 1.6 + Math.random() * 2.4;
-      c.vy = 1.8 + Math.random() * 2.2;
-      c.vz = (1.2 + Math.random() * 2.0) * dirSign;
+      if (fromBack) {
+        c.x = x + (Math.random() - 0.5) * 1.4;
+        c.vx = (Math.random() - 0.5) * 1.6;
+        c.vy = 1.9 + Math.random() * 2.1;
+        c.vz = (2.0 + Math.random() * 1.6) * dirSign;
+      } else {
+        c.x = x + 0.92 + (Math.random() - 0.3) * 0.22;
+        c.vx = 1.8 + Math.random() * 2.8;
+        c.vy = 2.0 + Math.random() * 2.4;
+        c.vz = (0.6 + Math.random() * 2.0) * dirSign;
+      }
+      c.y = y + 0.14;
+      c.z = z + (Math.random() - 0.5) * 0.32;
       c.rot = Math.random() * Math.PI * 2;
-      c.vRot = (Math.random() - 0.5) * 14;
+      c.vRot = (Math.random() - 0.5) * 16;
       c.life = 0;
-      c.maxLife = 0.45 + Math.random() * 0.25;
+      c.maxLife = 0.48 + Math.random() * 0.28;
+
+      const colorChoice =
+        Math.random() < 0.18
+          ? this.shardPalette[4]
+          : this.shardPalette[Math.floor(Math.random() * 4)];
+      this.clippingMesh.setColorAt(slotIdx, colorChoice);
+      colorDirty = true;
+    }
+    if (colorDirty && this.clippingMesh.instanceColor) {
+      this.clippingMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private spawnLeadEffect(note: number, vel: number): void {
+    const laneIdx = note % LANE_XS.length;
+    const laneX = LANE_XS[laneIdx];
+    const pitchNorm = (note % 24) / 23;
+    const hue = (note % 12) / 12;
+    const variant = note % 4;
+
+    if (variant === 0) {
+      // Expanding glowing halo ring rising up from the selected cat
+      const p = this.leadRings[this.leadRingCursor];
+      this.leadRingCursor = (this.leadRingCursor + 1) % LEAD_POOL_SIZE;
+      p.active = true;
+      p.x = laneX;
+      p.y = 0.25;
+      p.z = this.cats[laneIdx].root.position.z - 0.2;
+      p.vx = 0;
+      p.vy = 2.6 + vel * 2.4;
+      p.vz = 0;
+      p.hue = hue;
+      p.scaleBase = 0.8 + pitchNorm * 0.6;
+      p.life = 0;
+      p.maxLife = 0.9;
+    } else if (variant === 1) {
+      // Arcing sky comet streaking across above the brigade
+      const p = this.leadComets[this.leadCometCursor];
+      this.leadCometCursor = (this.leadCometCursor + 1) % LEAD_POOL_SIZE;
+      const fromLeft = note % 2 === 1;
+      p.active = true;
+      p.x = fromLeft ? -5.2 : 5.2;
+      p.y = 2.0 + pitchNorm * 3.0;
+      p.z = -3.0 - (note % 5) * 0.9;
+      p.vx = (fromLeft ? 1 : -1) * (8.5 + vel * 5.0);
+      p.vy = 1.6;
+      p.vz = -1.2;
+      p.hue = hue;
+      p.scaleBase = 0.9 + vel * 0.6;
+      p.life = 0;
+      p.maxLife = 1.05;
+    } else if (variant === 2) {
+      // Rising hexagonal light pillar spotlighting the selected cat's lane
+      const p = this.leadBeams[this.leadBeamCursor];
+      this.leadBeamCursor = (this.leadBeamCursor + 1) % LEAD_POOL_SIZE;
+      p.active = true;
+      p.x = laneX;
+      p.y = 2.75;
+      p.z = this.cats[laneIdx].root.position.z - 0.3;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.hue = hue;
+      p.scaleBase = 0.85 + vel * 0.55;
+      p.life = 0;
+      p.maxLife = 0.72;
+    } else {
+      // Popping rotating geometric starburst high at pitch-mapped X & Y
+      const p = this.leadStars[this.leadStarCursor];
+      this.leadStarCursor = (this.leadStarCursor + 1) % LEAD_POOL_SIZE;
+      p.active = true;
+      p.x = -3.6 + pitchNorm * 7.2;
+      p.y = 1.6 + ((note % 12) / 11) * 3.0;
+      p.z = -1.6 - (note % 4) * 1.1;
+      p.vx = 0;
+      p.vy = 0.8 + vel * 0.7;
+      p.vz = 0;
+      p.hue = hue;
+      p.scaleBase = 0.95 + vel * 0.7;
+      p.life = 0;
+      p.maxLife = 0.85;
     }
   }
 
@@ -779,11 +1006,11 @@ export class CatnipBrigadeScene implements VisualizerScene {
         break;
       }
       case 2: {
-        // Snare: mower deck tilt shudder + clipping spray burst only while grounded
+        // Snare: mower deck tilt shudder + dense clipping spray burst only while grounded
         const cat = this.cats[event.note % this.cats.length];
         cat.tiltImpulse = (event.note % 2 === 0 ? 1 : -1) * 0.25 * vel;
         if (cat.hopY <= 0.14) {
-          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.45, 7);
+          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, 14);
         }
         break;
       }
@@ -798,7 +1025,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
         const cat = this.cats[idx];
         cat.turbo = Math.min(1.5, cat.turbo + 1.2 * vel);
         if (cat.hopY <= 0.14) {
-          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.45, 5);
+          this.emitClippings(cat.root.position.x, 0.14, cat.root.position.z - 0.64, 10);
         }
         break;
       }
@@ -808,8 +1035,13 @@ export class CatnipBrigadeScene implements VisualizerScene {
         break;
       }
       case 6: {
-        // Lead: shimmer catnip flowers
-        this.leadShimmer = Math.min(1.5, this.leadShimmer + 1.0 * vel);
+        // Lead: pitch-differentiated rings/comets/pillars/stars + cat groove + lane flower shimmer
+        this.leadShimmer = Math.min(1.5, this.leadShimmer + 1.1 * vel);
+        this.leadHue = (event.note % 12) / 12;
+        this.leadActiveLane = event.note % this.cats.length;
+        this.leadLaneGlow = 1.0;
+        this.cats[this.leadActiveLane].leadGroove = 1.0;
+        this.spawnLeadEffect(event.note, vel);
         break;
       }
       case 7: {
@@ -823,16 +1055,11 @@ export class CatnipBrigadeScene implements VisualizerScene {
         break;
       }
       case 8: {
-        // Chord: trippy spiral catnip wave + corkscrew levitation + regrowth burst
+        // Chord: smooth non-vibrating spiral wave on uncut catnip; gentle upward stretch on cut stubs (never regrows)
         this.chordBloom = 1.0;
-        this.chordTripEnergy = Math.min(1.6, this.chordTripEnergy + 0.95 * vel);
+        this.chordTripEnergy = Math.min(1.35, this.chordTripEnergy + 0.85 * vel);
         this.chordTwistDir = event.note % 2 === 0 ? 1 : -1;
         this.chordHue = (event.note % 12) / 12;
-        for (let i = 0; i < CATNIP_COUNT; i++) {
-          if (this.nipCut[i] > 0.25 && Math.random() < 0.32) {
-            this.nipCut[i] = Math.max(0, this.nipCut[i] - 0.55);
-          }
-        }
         break;
       }
       default:
@@ -844,7 +1071,61 @@ export class CatnipBrigadeScene implements VisualizerScene {
     if (event.cc === 1) {
       this.marchSpeed = 1.2 + event.value * 5.2;
     } else if (event.cc === 2) {
-      this.regrowthRate = 0.08 + event.value * 0.65;
+      this.regrowthRate = event.value * 0.65;
+    }
+  }
+
+  private updateLeadPool(
+    pool: LeadFxParticle[],
+    mesh: THREE.InstancedMesh,
+    dt: number,
+    kind: 'ring' | 'comet' | 'beam' | 'star',
+  ): void {
+    let colorDirty = false;
+    for (let i = 0; i < LEAD_POOL_SIZE; i++) {
+      const p = pool[i];
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        this.leadDummy.position.set(0, -30, 0);
+        this.leadDummy.scale.setScalar(0.001);
+        this.leadDummy.rotation.set(0, 0, 0);
+      } else {
+        const t = p.life / p.maxLife;
+        const fade = Math.sin(t * Math.PI);
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        if (kind === 'comet') p.vy -= 4.2 * dt;
+
+        this.leadDummy.position.set(p.x, p.y, p.z);
+        if (kind === 'ring') {
+          const s = p.scaleBase * (0.75 + t * 2.1);
+          this.leadDummy.rotation.set(0, t * 2.2, 0);
+          this.leadDummy.scale.set(s, s, Math.max(0.25, fade));
+        } else if (kind === 'comet') {
+          this.leadDummy.rotation.set(0, Math.atan2(p.vx, p.vz), 0);
+          this.leadDummy.scale.set(0.65 * fade, 0.65 * fade, p.scaleBase * 3.8 * fade);
+        } else if (kind === 'beam') {
+          const w = p.scaleBase * (0.65 + (1 - t) * 0.7) * fade;
+          this.leadDummy.rotation.set(0, p.life * 2.5, 0);
+          this.leadDummy.scale.set(w, 0.4 + fade * 0.85, w);
+        } else {
+          const s = p.scaleBase * (0.65 + fade * 1.35);
+          this.leadDummy.rotation.set(p.life * 4.5, p.life * 6.0, p.life * 3.2);
+          this.leadDummy.scale.setScalar(Math.max(0.001, s));
+        }
+        this.tempColor.setHSL(p.hue, 0.92, 0.5 + fade * 0.25);
+        mesh.setColorAt(i, this.tempColor);
+        colorDirty = true;
+      }
+      this.leadDummy.updateMatrix();
+      mesh.setMatrixAt(i, this.leadDummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (colorDirty && mesh.instanceColor) {
+      mesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -856,18 +1137,24 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.bladeBoost = Math.max(0, this.bladeBoost - safeDt * 3.0);
     this.bassWarmth = Math.max(0, this.bassWarmth - safeDt * 2.2);
     this.leadShimmer = Math.max(0, this.leadShimmer - safeDt * 2.5);
+    this.leadLaneGlow = Math.max(0, this.leadLaneGlow - safeDt * 1.9);
     this.chordBloom = Math.max(0, this.chordBloom - safeDt * 1.4);
-    this.chordTripEnergy = Math.max(0, this.chordTripEnergy - safeDt * 0.72);
-    this.chordTripPhase += safeDt * (2.6 + this.chordTripEnergy * 3.8) * this.chordTwistDir;
+
+    this.chordTripEnergy = Math.max(0, this.chordTripEnergy - safeDt * 0.55);
+    this.chordTripSmoothed +=
+      (this.chordTripEnergy - this.chordTripSmoothed) * Math.min(1, safeDt * 4.2);
+    this.chordTripPhase +=
+      safeDt * (0.95 + this.chordTripSmoothed * 0.65) * this.chordTwistDir;
 
     this.arpEnergy = Math.max(0.18, this.arpEnergy - safeDt * 0.65);
     this.arpHue += (this.arpTargetHue - this.arpHue) * Math.min(1, safeDt * 1.8);
     this.arpFlow += safeDt * (0.4 + this.arpEnergy * 1.1) * (dir === 0 ? 0 : dir);
 
-    // Animate cats & mowers marching forward in -Z (moonwalk cleanly when tape reverses!)
+    // Animate cats & chunky mowers marching forward in -Z (moonwalk cleanly when tape reverses!)
     for (let i = 0; i < this.cats.length; i++) {
       const cat = this.cats[i];
       cat.turbo = Math.max(0, cat.turbo - safeDt * 1.6);
+      cat.leadGroove = Math.max(0, cat.leadGroove - safeDt * 2.1);
       cat.tiltImpulse *= Math.exp(-8 * safeDt);
 
       const speedFactor = (1 + cat.turbo * 0.55) * (Math.abs(this.tapeSpeed) < 0.02 ? 0 : 1);
@@ -884,6 +1171,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
       const stride = Math.sin(cat.stridePhase);
       const bob = Math.abs(Math.cos(cat.stridePhase)) * 0.07 * speedFactor;
+      const grooveBounce = Math.sin(elapsed * 18 + i) * 0.08 * cat.leadGroove;
 
       cat.root.position.set(
         cat.laneX,
@@ -891,9 +1179,11 @@ export class CatnipBrigadeScene implements VisualizerScene {
         cat.baseZ - cat.turbo * 0.65,
       );
       cat.root.rotation.x = Math.min(0.28, cat.hopY * 0.14);
-      cat.bodyGroup.position.y = 0.56 + bob;
-      cat.bodyGroup.rotation.z = stride * 0.045;
-      cat.headGroup.rotation.y = Math.sin(elapsed * 1.1 + i * 1.7) * 0.16;
+      cat.bodyGroup.position.y = 0.56 + bob + Math.abs(grooveBounce);
+      cat.bodyGroup.rotation.z = stride * 0.045 + grooveBounce * 1.2;
+      cat.headGroup.rotation.y =
+        Math.sin(elapsed * 1.1 + i * 1.7) * 0.16 + Math.sin(elapsed * 14) * 0.25 * cat.leadGroove;
+      cat.headGroup.rotation.x = -cat.leadGroove * 0.18 * (0.5 + 0.5 * Math.sin(elapsed * 20));
       cat.headGroup.rotation.z = Math.cos(elapsed * 0.9 + i) * 0.05;
 
       // Alternating paw gait
@@ -906,14 +1196,14 @@ export class CatnipBrigadeScene implements VisualizerScene {
       for (let s = 0; s < cat.tailSegments.length; s++) {
         const seg = cat.tailSegments[s];
         const whip = Math.sin(elapsed * 4.5 + i * 1.3 - s * 0.65) * 0.16;
-        seg.rotation.z = whip;
+        seg.rotation.z = whip + grooveBounce * 0.8;
         seg.rotation.x = (s === 0 ? 0.5 : 0.12) + cat.turbo * 0.24;
       }
 
-      // Mower rumble, wheels & spinning wide blade
+      // Mower rumble, wheels & spinning cross-blade
       cat.mowerGroup.rotation.z = cat.tiltImpulse;
       cat.mowerGroup.position.y = 0.16 + Math.sin(elapsed * 22 + i) * 0.008 * speedFactor;
-      cat.bladeMesh.rotation.y += safeDt * (18 + this.bladeBoost * 24) * dir;
+      cat.bladePivot.rotation.y += safeDt * (18 + this.bladeBoost * 24) * dir;
       for (const w of cat.wheels) {
         w.rotation.x -= travel * 5.2;
       }
@@ -931,39 +1221,36 @@ export class CatnipBrigadeScene implements VisualizerScene {
       }
       this.nipZ[i] = z;
 
-      // Gradually regrow cut catnip stalks
-      if (this.nipCut[i] > 0) {
+      if (this.regrowthRate > 0 && this.nipCut[i] > 0) {
         this.nipCut[i] = Math.max(0, this.nipCut[i] - safeDt * this.regrowthRate);
       }
 
-      // Check collision against the 4 wide mower decks ONLY when cat & mower are on the ground
+      // Check collision against the 4 chunky mower decks ONLY when cat & mower are on the ground
       for (let c = 0; c < this.cats.length; c++) {
         const cat = this.cats[c];
         if (cat.hopY > 0.14) continue;
         const mowerX = cat.root.position.x;
-        const mowerZ = cat.root.position.z - 0.46;
+        const mowerZ = cat.root.position.z - 0.64;
         if (
           Math.abs(this.nipX[i] - mowerX) < 1.02 &&
-          Math.abs(z - mowerZ) < 0.5 &&
+          Math.abs(z - mowerZ) < 0.72 &&
           this.nipCut[i] < 0.85
         ) {
           this.nipCut[i] = 1.0;
-          if (Math.random() < 0.22) {
-            this.emitClippings(mowerX, 0.14, mowerZ, 1);
-          }
+          this.emitClippings(mowerX, 0.16, mowerZ, 3);
         }
       }
     }
     this.syncCatnipInstances(elapsed);
 
-    // Update spraying catnip clippings
+    // Update spraying catnip & blossom shards
     for (let i = 0; i < CLIPPING_COUNT; i++) {
       const c = this.clippings[i];
       if (!c.active) continue;
       c.life += safeDt;
       if (c.life >= c.maxLife) {
         c.active = false;
-        this.clippingDummy.position.set(0, -10, 0);
+        this.clippingDummy.position.set(0, -30, 0);
         this.clippingDummy.scale.setScalar(0.001);
       } else {
         c.vy -= 9.5 * safeDt;
@@ -973,13 +1260,19 @@ export class CatnipBrigadeScene implements VisualizerScene {
         c.rot += c.vRot * safeDt;
         const fade = 1 - c.life / c.maxLife;
         this.clippingDummy.position.set(c.x, c.y, c.z);
-        this.clippingDummy.rotation.set(c.rot, c.rot * 0.7, 0);
-        this.clippingDummy.scale.setScalar(0.75 + fade * 0.85);
+        this.clippingDummy.rotation.set(c.rot, c.rot * 0.7, c.rot * 0.4);
+        this.clippingDummy.scale.setScalar(0.75 + fade * 0.9);
       }
       this.clippingDummy.updateMatrix();
       this.clippingMesh.setMatrixAt(i, this.clippingDummy.matrix);
     }
     this.clippingMesh.instanceMatrix.needsUpdate = true;
+
+    // Update Lead pitch-varied pools
+    this.updateLeadPool(this.leadRings, this.leadRingMesh, safeDt, 'ring');
+    this.updateLeadPool(this.leadComets, this.leadCometMesh, safeDt, 'comet');
+    this.updateLeadPool(this.leadBeams, this.leadBeamMesh, safeDt, 'beam');
+    this.updateLeadPool(this.leadStars, this.leadStarMesh, safeDt, 'star');
 
     // Update Arp pollen fireflies
     for (let i = 0; i < POLLEN_COUNT; i++) {
@@ -1031,57 +1324,90 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
   private syncCatnipInstances(elapsed: number): void {
     const fMat = this.catnipFlowerMesh.material as THREE.MeshStandardMaterial;
-    fMat.emissiveIntensity = 0.22 + this.leadShimmer * 0.85 + this.chordBloom * 0.45;
-    const trip = this.chordTripEnergy;
+    fMat.emissiveIntensity = 0.22 + this.leadShimmer * 0.85 + this.chordBloom * 0.35;
+    const trip = this.chordTripSmoothed;
+    const leadLaneX = LANE_XS[this.leadActiveLane];
 
     for (let i = 0; i < CATNIP_COUNT; i++) {
       const cut = this.nipCut[i];
       const baseH = this.nipBaseScale[i];
       const stalkH = baseH * (1 - cut * 0.78);
-      const sway = Math.sin(elapsed * 2.8 + this.nipPhase[i]) * 0.08 * (1 - cut);
-
-      // Chord (Ch 8) trippy rubbery spiral wave + corkscrew + prismatic hue sweep
       const wave = Math.sin(this.nipZ[i] * 0.42 + this.nipX[i] * 0.55 - this.chordTripPhase);
-      const ripple = Math.cos(this.nipZ[i] * 0.28 - this.nipX[i] * 0.65 + this.chordTripPhase * 0.8);
-      const tripStretch = 1 + wave * 0.52 * trip;
-      const tripLeanX = wave * 0.48 * trip * (1 - cut * 0.6);
-      const tripLeanZ = ripple * 0.48 * trip * (1 - cut * 0.6);
-      const tripSpinY = this.nipPhase[i] + this.chordTripPhase * 1.4 * trip;
-      const finalH = Math.max(0.1, stalkH * tripStretch);
+      const ripple = Math.cos(
+        this.nipZ[i] * 0.28 - this.nipX[i] * 0.65 + this.chordTripPhase * 0.8,
+      );
 
-      this.catnipDummy.position.set(this.nipX[i], 0, this.nipZ[i]);
-      this.catnipDummy.rotation.set(sway + tripLeanX, tripSpinY, sway * 0.7 + tripLeanZ);
-      this.catnipDummy.scale.set(0.85 + cut * 0.15, finalH, 0.85 + cut * 0.15);
-      this.catnipDummy.updateMatrix();
-      this.catnipLeafMesh.setMatrixAt(i, this.catnipDummy.matrix);
+      if (cut >= 0.5) {
+        // Already-mowed cone stub stays cut (never regrows) and rises gently upward on Chord
+        const stubBoost = 1 + (0.45 + 0.25 * (wave * 0.5 + 0.5)) * trip;
+        const finalH = stalkH * stubBoost;
+        this.catnipDummy.position.set(
+          this.nipX[i],
+          0.06 * trip * (0.5 + 0.5 * wave),
+          this.nipZ[i],
+        );
+        this.catnipDummy.rotation.set(0, this.nipPhase[i], 0);
+        this.catnipDummy.scale.set(0.95, finalH, 0.95);
+        this.catnipDummy.updateMatrix();
+        this.catnipLeafMesh.setMatrixAt(i, this.catnipDummy.matrix);
 
-      this.tempColor
-        .copy(this.nipBaseColor)
-        .lerp(this.nipRegrowColor, Math.max(cut * 0.55, this.chordBloom * 0.35));
-      if (trip > 0.02) {
-        this.tripColor.setHSL((((this.chordHue + wave * 0.18) % 1) + 1) % 1, 0.78, 0.56);
-        this.tempColor.lerp(this.tripColor, Math.min(0.75, trip * 0.65));
+        this.tempColor.copy(this.nipStubColor);
+        if (trip > 0.02) {
+          this.tripColor.setHSL(this.chordHue, 0.65, 0.55);
+          this.tempColor.lerp(this.tripColor, Math.min(0.45, trip * 0.35));
+        }
+        this.catnipLeafMesh.setColorAt(i, this.tempColor);
+
+        this.catnipDummy.position.set(this.nipX[i], -10, this.nipZ[i]);
+        this.catnipDummy.scale.setScalar(0.001);
+        this.catnipDummy.updateMatrix();
+        this.catnipFlowerMesh.setMatrixAt(i, this.catnipDummy.matrix);
+      } else {
+        // Uncut catnip smoothly undulates, twists softly, and lifts helical blossoms on Chord (no jitter!)
+        const sway = Math.sin(elapsed * 2.5 + this.nipPhase[i]) * 0.07;
+        const tripStretch = 1 + wave * 0.36 * trip;
+        const tripLeanX = wave * 0.22 * trip;
+        const tripLeanZ = ripple * 0.22 * trip;
+        const tripSpinY = this.nipPhase[i] + this.chordTripPhase * 0.28 * trip;
+        const finalH = Math.max(0.14, stalkH * tripStretch);
+
+        this.catnipDummy.position.set(this.nipX[i], 0, this.nipZ[i]);
+        this.catnipDummy.rotation.set(sway + tripLeanX, tripSpinY, sway * 0.7 + tripLeanZ);
+        this.catnipDummy.scale.set(0.85, finalH, 0.85);
+        this.catnipDummy.updateMatrix();
+        this.catnipLeafMesh.setMatrixAt(i, this.catnipDummy.matrix);
+
+        this.tempColor.copy(this.nipBaseColor);
+        if (trip > 0.02) {
+          this.tripColor.setHSL((((this.chordHue + wave * 0.16) % 1) + 1) % 1, 0.72, 0.54);
+          this.tempColor.lerp(this.tripColor, Math.min(0.65, trip * 0.55));
+        }
+        this.catnipLeafMesh.setColorAt(i, this.tempColor);
+
+        const flowerScale = Math.max(
+          0.001,
+          (1 - cut * 1.25) * baseH * (1 + Math.max(0, wave) * 0.28 * trip),
+        );
+        const liftY = finalH * 0.55 + Math.max(0, wave + 0.3) * 0.5 * trip;
+        const orbitX = Math.cos(tripSpinY) * 0.14 * trip;
+        const orbitZ = Math.sin(tripSpinY) * 0.14 * trip;
+
+        this.catnipDummy.position.set(this.nipX[i] + orbitX, liftY, this.nipZ[i] + orbitZ);
+        this.catnipDummy.rotation.set(tripLeanX * 1.2, tripSpinY, tripLeanZ * 1.2);
+        this.catnipDummy.scale.setScalar(flowerScale);
+        this.catnipDummy.updateMatrix();
+        this.catnipFlowerMesh.setMatrixAt(i, this.catnipDummy.matrix);
+
+        this.tempColor.copy(this.flowerBaseColor).lerp(this.flowerGlowColor, this.leadShimmer * 0.7);
+        if (this.leadLaneGlow > 0.02 && Math.abs(this.nipX[i] - leadLaneX) < 1.1) {
+          this.tripColor.setHSL(this.leadHue, 0.92, 0.72);
+          this.tempColor.lerp(this.tripColor, Math.min(0.85, this.leadLaneGlow * 0.78));
+        } else if (trip > 0.02) {
+          this.tripColor.setHSL((((this.chordHue + 0.35 + ripple * 0.18) % 1) + 1) % 1, 0.8, 0.68);
+          this.tempColor.lerp(this.tripColor, Math.min(0.75, trip * 0.62));
+        }
+        this.catnipFlowerMesh.setColorAt(i, this.tempColor);
       }
-      this.catnipLeafMesh.setColorAt(i, this.tempColor);
-
-      // Detach & helically orbit catnip blossoms above stalks during Chord trip wave
-      const flowerScale = Math.max(0.001, (1 - cut * 1.25) * baseH * (1 + Math.max(0, wave) * 0.35 * trip));
-      const liftY = finalH * 0.55 + Math.max(0, wave + 0.3) * 0.65 * trip;
-      const orbitX = Math.cos(tripSpinY) * 0.18 * trip;
-      const orbitZ = Math.sin(tripSpinY) * 0.18 * trip;
-
-      this.catnipDummy.position.set(this.nipX[i] + orbitX, liftY, this.nipZ[i] + orbitZ);
-      this.catnipDummy.rotation.set(tripLeanX * 1.4, tripSpinY, tripLeanZ * 1.4);
-      this.catnipDummy.scale.setScalar(flowerScale);
-      this.catnipDummy.updateMatrix();
-      this.catnipFlowerMesh.setMatrixAt(i, this.catnipDummy.matrix);
-
-      this.tempColor.copy(this.flowerBaseColor).lerp(this.flowerGlowColor, this.leadShimmer * 0.7);
-      if (trip > 0.02) {
-        this.tripColor.setHSL((((this.chordHue + 0.35 + ripple * 0.2) % 1) + 1) % 1, 0.85, 0.7);
-        this.tempColor.lerp(this.tripColor, Math.min(0.85, trip * 0.7));
-      }
-      this.catnipFlowerMesh.setColorAt(i, this.tempColor);
     }
     this.catnipLeafMesh.instanceMatrix.needsUpdate = true;
     this.catnipFlowerMesh.instanceMatrix.needsUpdate = true;
@@ -1096,6 +1422,10 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.catnipLeafMesh.dispose();
     this.catnipFlowerMesh.dispose();
     this.clippingMesh.dispose();
+    this.leadRingMesh.dispose();
+    this.leadCometMesh.dispose();
+    this.leadBeamMesh.dispose();
+    this.leadStarMesh.dispose();
     this.pollenMesh.dispose();
   }
 }

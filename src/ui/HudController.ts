@@ -32,6 +32,7 @@ export interface ModeMeta {
 export interface HudCallbacks {
   onSelectMode: (modeId: VisualizerModeId) => void;
   onToggleFullscreen: () => void;
+  onBpmChange?: (bpm: number) => void;
 }
 
 export class HudController {
@@ -200,8 +201,8 @@ export class HudController {
     this.bpmLabelEl = bpmWrap.querySelector('#bpm-val')!;
     this.bpmSlider = document.createElement('input');
     this.bpmSlider.type = 'range';
-    this.bpmSlider.min = '80';
-    this.bpmSlider.max = '160';
+    this.bpmSlider.min = '40';
+    this.bpmSlider.max = '200';
     this.bpmSlider.value = String(this.demo.getBpm());
     this.bpmSlider.className = 'bpm-slider';
     this.bpmSlider.id = 'demo-bpm-slider';
@@ -209,6 +210,7 @@ export class HudController {
       const v = Number(this.bpmSlider.value);
       this.demo.setBpm(v);
       this.bpmLabelEl.textContent = `${v} BPM`;
+      this.callbacks.onBpmChange?.(v);
     });
     bpmWrap.appendChild(this.bpmSlider);
     rightGroup.appendChild(bpmWrap);

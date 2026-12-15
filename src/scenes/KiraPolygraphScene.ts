@@ -163,14 +163,21 @@ export class KiraPolygraphScene implements VisualizerScene {
   // Fixed 16-step OP-Z Lead & Arp tracks (column 0 = leftmost .. column 15 = rightmost)
   private leadSlots: StepNode[] = [];
   private arpSlots: StepNode[] = [];
+  private transportPlaying = false;
   private clockTicks = -1;
-  private clockRunning = false;
-  private lastClockMs = 0;
+  private clockPulseCount = 0;
+  private lastClockPulseMs = 0;
+  private msPerTick = 60_000 / 124 / 24;
+  private gridAnchorMs = 0;
+  private fallbackBpm = 124;
+  private estimatedBpm = 124;
+  private bpmEstimateConfidence = 0;
+  private lastBeatMsByCh = new Map<number, number>();
+  private prevIntervalByCh = new Map<number, number>();
+  private lastAnyNoteMs = 0;
   private currentStep = 0;
-  private leadFallbackStep = 0;
-  private arpFallbackStep = 0;
-  private lastNoteMs = 0;
   private previewMode = true;
+  private syncStatusLabel = 'AUTO 124 BPM';
 
   private tapeSpeed = 1.0;
   private tapeAlteration = 0;
@@ -234,6 +241,17 @@ export class KiraPolygraphScene implements VisualizerScene {
     this.needsClearPaper = true;
   }
 
+  setFallbackBpm(bpm: number): void {
+    const clamped = Math.max(40, Math.min(200, bpm));
+    this.fallbackBpm = clamped;
+    this.estimatedBpm = clamped;
+    this.bpmEstimateConfidence = 0;
+    const now = performance.now();
+    if (!this.isHardwareClockActive(now)) {
+      this.syncStatusLabel = `AUTO ${Math.round(clamped)} BPM`;
+    }
+  }
+
   onResize(width: number, height: number): void {
     const safeW = Math.max(1, width);
     const safeH = Math.max(1, height);
@@ -260,6 +278,10 @@ export class KiraPolygraphScene implements VisualizerScene {
 
   onNote(event: MidiNoteEvent): void {
     if (event.type !== 'noteon') return;
+    const now = performance.now();
+    if (event.channel >= 1 && event.channel <= 8 && !this.isHardwareClockActive(now)) {
+      this.observeTempoFromNote(event.channel, now);
+    }
     const vel = Math.max(0.2, Math.min(1, event.velocity));
     const minDim = Math.min(this.canvasW, this.canvasH);
     const colorIdx = event.note % 5;
@@ -346,42 +368,42 @@ export class KiraPolygraphScene implements VisualizerScene {
         break;
       }
       case 6: {
-        // Lead: exact 16-step OP-Z horizontal slot
+        // Lead: exact 16-step OP-Z horizontal slot with immediate zero-lag snap + recoil
         if (this.previewMode) this.clearPreview();
-        const step = this.resolveStep('lead');
-        this.lastNoteMs = performance.now();
+        const step = this.resolveStep(now);
         const pitchNorm = (event.note % 24) / 23;
         const yTarget = 0.64 - pitchNorm * 0.4;
         const slot = this.leadSlots[step];
         if (!slot.active) {
           slot.active = true;
           slot.yTarget = yTarget;
-          slot.yCurrent = yTarget + 0.04;
-          slot.yVel = -0.35 * vel;
+          slot.yCurrent = yTarget;
+          slot.yVel = -0.55 * vel;
         } else {
           slot.yTarget = yTarget;
-          slot.yVel -= 0.7 * vel;
+          slot.yCurrent += (yTarget - slot.yCurrent) * 0.72;
+          slot.yVel = (yTarget - slot.yCurrent) * 6 - 0.55 * vel;
         }
         slot.colorIdx = colorIdx;
         slot.age = 0;
         break;
       }
       case 7: {
-        // Arp: exact 16-step companion polygraph slot
+        // Arp: exact 16-step companion polygraph slot with immediate zero-lag snap + recoil
         if (this.previewMode) this.clearPreview();
-        const step = this.resolveStep('arp');
-        this.lastNoteMs = performance.now();
+        const step = this.resolveStep(now);
         const pitchNorm = (event.note % 24) / 23;
         const yTarget = 0.56 - pitchNorm * 0.36;
         const slot = this.arpSlots[step];
         if (!slot.active) {
           slot.active = true;
           slot.yTarget = yTarget;
-          slot.yCurrent = yTarget - 0.04;
-          slot.yVel = 0.35 * vel;
+          slot.yCurrent = yTarget;
+          slot.yVel = 0.55 * vel;
         } else {
           slot.yTarget = yTarget;
-          slot.yVel += 0.7 * vel;
+          slot.yCurrent += (yTarget - slot.yCurrent) * 0.72;
+          slot.yVel = (yTarget - slot.yCurrent) * 6 + 0.55 * vel;
         }
         slot.colorIdx = colorIdx;
         slot.age = 0;
@@ -420,49 +442,169 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
   }
 
-  private resolveStep(kind: 'lead' | 'arp'): number {
-    const now = performance.now();
-    if (this.clockRunning && now - this.lastClockMs < 1500) {
-      return this.currentStep;
+  private isHardwareClockActive(now: number): boolean {
+    return (
+      this.transportPlaying &&
+      this.clockTicks >= 0 &&
+      this.clockPulseCount >= 3 &&
+      now - this.lastClockPulseMs < 600
+    );
+  }
+
+  private observeTempoFromNote(channel: number, now: number): void {
+    const prev = this.lastBeatMsByCh.get(channel);
+    this.lastBeatMsByCh.set(channel, now);
+    if (prev === undefined) return;
+
+    const dt = now - prev;
+    const prevDt = this.prevIntervalByCh.get(channel);
+    if (dt < 140 || dt > 2200) return;
+    this.prevIntervalByCh.set(channel, dt);
+
+    const refBpm = this.bpmEstimateConfidence >= 2 ? this.estimatedBpm : this.fallbackBpm;
+    const refStepMs = 60_000 / refBpm / 4;
+    const steps = Math.round(dt / refStepMs);
+    let impliedBpm = steps >= 1 && steps <= 16 ? 60_000 / ((dt / steps) * 4) : 0;
+    const withinRef =
+      steps >= 1 &&
+      steps <= 16 &&
+      impliedBpm >= 40 &&
+      impliedBpm <= 200 &&
+      Math.abs(dt - steps * refStepMs) / (steps * refStepMs) < 0.16;
+
+    if (!withinRef && prevDt !== undefined && Math.abs(dt - prevDt) / Math.max(dt, prevDt) < 0.08) {
+      let bestDiff = Infinity;
+      let bestBpm = 0;
+      for (const k of [1, 2, 4, 8, 16]) {
+        const cand = 60_000 / ((dt / k) * 4);
+        if (cand >= 60 && cand <= 185) {
+          const diff = Math.abs(cand - this.fallbackBpm);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestBpm = cand;
+          }
+        }
+      }
+      if (bestBpm > 0) {
+        impliedBpm = bestBpm;
+      } else {
+        return;
+      }
+    } else if (!withinRef) {
+      return;
     }
-    if (now - this.lastNoteMs > 3500) {
-      this.leadFallbackStep = 0;
-      this.arpFallbackStep = 0;
+
+    this.estimatedBpm =
+      this.bpmEstimateConfidence === 0 ? impliedBpm : this.estimatedBpm * 0.8 + impliedBpm * 0.2;
+    this.bpmEstimateConfidence = Math.min(8, this.bpmEstimateConfidence + 1);
+    if (!this.isHardwareClockActive(now)) {
+      this.syncStatusLabel =
+        this.bpmEstimateConfidence >= 2
+          ? `EST ${Math.round(this.estimatedBpm)} BPM`
+          : `AUTO ${Math.round(this.fallbackBpm)} BPM`;
     }
-    if (kind === 'lead') {
-      const step = this.leadFallbackStep;
-      this.leadFallbackStep = (this.leadFallbackStep + 1) % STEP_COUNT;
+  }
+
+  private resolveStep(now: number): number {
+    if (this.isHardwareClockActive(now)) {
+      const fracTick = Math.min(
+        1.35,
+        Math.max(0, (now - this.lastClockPulseMs) / Math.max(4, this.msPerTick)),
+      );
+      const step = Math.floor((Math.max(0, this.clockTicks) + fracTick + 0.85) / 6) % STEP_COUNT;
+      this.currentStep = step;
+      this.lastAnyNoteMs = now;
       return step;
     }
-    const step = this.arpFallbackStep;
-    this.arpFallbackStep = (this.arpFallbackStep + 1) % STEP_COUNT;
+
+    const idleReset = now - this.lastAnyNoteMs > 3000;
+    if (!this.transportPlaying || this.gridAnchorMs === 0 || idleReset) {
+      this.transportPlaying = true;
+      this.gridAnchorMs = now;
+      this.clockTicks = this.clockPulseCount >= 3 && now - this.lastClockPulseMs < 600 ? 0 : -1;
+      if (this.clockTicks < 0) {
+        this.clockPulseCount = 0;
+      }
+    }
+
+    const bpm = this.bpmEstimateConfidence >= 2 ? this.estimatedBpm : this.fallbackBpm;
+    const stepMs = 60_000 / Math.max(40, Math.min(200, bpm)) / 4;
+    const elapsed = Math.max(0, now - this.gridAnchorMs);
+    const stepFloat = elapsed / stepMs;
+    const nearestGrid = Math.round(stepFloat);
+    const phaseError = stepFloat - nearestGrid;
+    if (Math.abs(phaseError) < 0.45) {
+      this.gridAnchorMs += phaseError * stepMs * 0.18;
+    }
+    const step = ((nearestGrid % STEP_COUNT) + STEP_COUNT) % STEP_COUNT;
+    this.currentStep = step;
+    this.lastAnyNoteMs = now;
     return step;
   }
 
   onClock(event: MidiClockEvent): void {
     const now = performance.now();
     if (event.type === 'start') {
+      this.transportPlaying = true;
       this.clockTicks = -1;
-      this.clockRunning = true;
-      this.lastClockMs = now;
+      this.clockPulseCount = 0;
+      this.lastClockPulseMs = 0;
+      this.gridAnchorMs = now;
+      this.lastAnyNoteMs = now;
       this.currentStep = 0;
-      this.leadFallbackStep = 0;
-      this.arpFallbackStep = 0;
+      if (typeof event.bpm === 'number' && Number.isFinite(event.bpm) && event.bpm > 0) {
+        this.fallbackBpm = Math.max(40, Math.min(200, event.bpm));
+        this.estimatedBpm = this.fallbackBpm;
+        this.msPerTick = 60_000 / this.fallbackBpm / 24;
+        this.syncStatusLabel = `CLK ${Math.round(this.fallbackBpm)} BPM`;
+      } else {
+        this.syncStatusLabel = `AUTO ${Math.round(this.fallbackBpm)} BPM`;
+      }
       this.clearPreview();
     } else if (event.type === 'continue') {
-      this.clockRunning = true;
-      this.lastClockMs = now;
+      this.transportPlaying = true;
+      if (this.gridAnchorMs === 0) {
+        this.gridAnchorMs = now;
+      }
+      this.lastAnyNoteMs = now;
     } else if (event.type === 'stop') {
-      this.clockRunning = false;
+      this.transportPlaying = false;
       this.clockTicks = -1;
+      this.clockPulseCount = 0;
+      this.lastClockPulseMs = 0;
+      this.gridAnchorMs = 0;
       this.currentStep = 0;
-      this.leadFallbackStep = 0;
-      this.arpFallbackStep = 0;
+      this.syncStatusLabel = `AUTO ${Math.round(this.fallbackBpm)} BPM`;
     } else if (event.type === 'clock') {
-      this.clockTicks += 1;
-      this.clockRunning = true;
-      this.lastClockMs = now;
-      this.currentStep = Math.floor(Math.max(0, this.clockTicks) / 6) % STEP_COUNT;
+      const hasEventBpm =
+        typeof event.bpm === 'number' &&
+        Number.isFinite(event.bpm) &&
+        event.bpm >= 40 &&
+        event.bpm <= 240;
+      if (hasEventBpm && event.bpm !== undefined) {
+        this.msPerTick = 60_000 / event.bpm / 24;
+      } else if (this.lastClockPulseMs > 0) {
+        const delta = now - this.lastClockPulseMs;
+        if (delta >= 8 && delta <= 64) {
+          this.msPerTick =
+            this.clockPulseCount < 2 ? delta : this.msPerTick * 0.78 + delta * 0.22;
+        }
+      }
+      this.lastClockPulseMs = now;
+      this.clockPulseCount += 1;
+      const clockBpm =
+        hasEventBpm && event.bpm !== undefined
+          ? Math.round(event.bpm)
+          : Math.max(40, Math.min(240, Math.round(60_000 / (Math.max(8, this.msPerTick) * 24))));
+      if (this.clockPulseCount >= 3) {
+        this.estimatedBpm = Math.max(40, Math.min(200, clockBpm));
+        this.bpmEstimateConfidence = 8;
+        this.syncStatusLabel = `CLK ${clockBpm} BPM`;
+      }
+      if (this.transportPlaying) {
+        this.clockTicks += 1;
+        this.currentStep = Math.floor(Math.max(0, this.clockTicks) / 6) % STEP_COUNT;
+      }
     }
   }
 
@@ -492,6 +634,23 @@ export class KiraPolygraphScene implements VisualizerScene {
     const safeDt = Math.min(0.05, Math.max(0, dt));
     const palette = PALETTES[this.paletteIdx];
     (this.scene.background as THREE.Color).set(palette.paper);
+
+    if (this.transportPlaying) {
+      const now = performance.now();
+      if (this.isHardwareClockActive(now)) {
+        const fracTick = Math.min(
+          1.2,
+          Math.max(0, (now - this.lastClockPulseMs) / Math.max(4, this.msPerTick)),
+        );
+        this.currentStep =
+          Math.floor((Math.max(0, this.clockTicks) + fracTick + 0.25) / 6) % STEP_COUNT;
+      } else if (this.gridAnchorMs > 0) {
+        const bpm = this.bpmEstimateConfidence >= 2 ? this.estimatedBpm : this.fallbackBpm;
+        const stepMs = 60_000 / Math.max(40, Math.min(200, bpm)) / 4;
+        const elapsedSteps = Math.max(0, now - this.gridAnchorMs) / stepMs;
+        this.currentStep = Math.floor(elapsedSteps) % STEP_COUNT;
+      }
+    }
 
     if (safeDt > 0.0001) {
       const dir = Math.abs(this.tapeSpeed) < 0.02 ? 0 : Math.sign(this.tapeSpeed);
@@ -811,7 +970,7 @@ export class KiraPolygraphScene implements VisualizerScene {
     ctx.save();
     for (let i = 0; i < STEP_COUNT; i++) {
       const tx = padX + (i / (STEP_COUNT - 1)) * spanX;
-      const isNow = this.clockRunning && i === this.currentStep;
+      const isNow = this.transportPlaying && i === this.currentStep;
       ctx.strokeStyle = isNow ? palette.accents[0] : palette.guide;
       ctx.globalAlpha = isNow ? 0.72 : 0.32;
       ctx.lineWidth = (isNow ? 1.8 : 1.0) * this.strokeScale;
@@ -873,6 +1032,18 @@ export class KiraPolygraphScene implements VisualizerScene {
         ctx.beginPath();
         ctx.arc(px, py, pinR, 0, Math.PI * 2);
         ctx.fill();
+
+        if (slot.age < 0.28) {
+          const ringT = slot.age / 0.28;
+          ctx.save();
+          ctx.strokeStyle = accent;
+          ctx.globalAlpha = (1 - ringT) * 0.72;
+          ctx.lineWidth = (2.0 - ringT * 1.1) * this.strokeScale;
+          ctx.beginPath();
+          ctx.arc(px, py, pinR * (1.2 + ringT * 2.0), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
       ctx.restore();
     }
@@ -926,11 +1097,23 @@ export class KiraPolygraphScene implements VisualizerScene {
           ctx.arc(px, py, pinR * 0.4, 0, Math.PI * 2);
           ctx.fill();
         }
+
+        if (slot.age < 0.28) {
+          const ringT = slot.age / 0.28;
+          ctx.save();
+          ctx.strokeStyle = accent;
+          ctx.globalAlpha = (1 - ringT) * 0.72;
+          ctx.lineWidth = (2.0 - ringT * 1.1) * this.strokeScale;
+          ctx.beginPath();
+          ctx.arc(px, py, pinR * (1.25 + ringT * 2.1), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
       ctx.restore();
     }
 
-    // 10. Subtle Tape Ch 11 drafting margin indicator when tape transport is altered
+    // 10. Subtle Tape Ch 11 drafting margin indicator & discrete sync badge
     if (this.tapeAlteration > 0.04 || this.tapeLoopActive || Math.abs(this.tapeSpeed - 1.0) > 0.04) {
       ctx.save();
       ctx.font = `600 ${Math.round(minDim * 0.02)}px monospace`;
@@ -946,6 +1129,14 @@ export class KiraPolygraphScene implements VisualizerScene {
       ctx.fillText(tapeTag, padX, h - padY * 0.35);
       ctx.restore();
     }
+
+    ctx.save();
+    ctx.font = `600 ${Math.round(minDim * 0.017)}px monospace`;
+    ctx.fillStyle = palette.ink;
+    ctx.globalAlpha = 0.45;
+    ctx.textAlign = 'right';
+    ctx.fillText(this.syncStatusLabel, w - padX, h - padY * 0.35);
+    ctx.restore();
   }
 
   dispose(): void {

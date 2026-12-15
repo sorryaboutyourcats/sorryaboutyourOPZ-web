@@ -151,8 +151,10 @@ function bootstrap(): void {
     {
       onSelectMode: (modeId) => switchMode(modeId),
       onToggleFullscreen: () => toggleFullscreen(),
+      onBpmChange: (bpm) => kiraPolygraphScene.setFallbackBpm(bpm),
     },
   );
+  kiraPolygraphScene.setFallbackBpm(demoSequencer.getBpm());
 
   function syncSceneXrMode(): void {
     const status = xrRig.getStatus();
