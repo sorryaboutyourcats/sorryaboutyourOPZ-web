@@ -11,7 +11,7 @@ import type { VisualizerScene, XrSessionMode } from './VisualizerScene';
 const CATNIP_COUNT = 680;
 const CLIPPING_COUNT = 760;
 const POLLEN_COUNT = 72;
-const LEAD_POOL_SIZE = 10;
+const LEAD_POOL_SIZE = 16;
 const LANE_XS = [-3.15, -1.05, 1.05, 3.15] as const;
 const SCROLL_Z_MIN = -22;
 const SCROLL_Z_MAX = 12;
@@ -93,7 +93,6 @@ const LEAD_LINES_FRAG = /* glsl */ `
   uniform float uPattern;
   uniform float uPulse;
   uniform float uSide;
-  uniform float uSideBoost;
 
   vec3 neonHue(float h) {
     return 0.48 + 0.36 * cos(6.2831853 * (h + vec3(0.0, 0.33, 0.67)));
@@ -110,7 +109,7 @@ const LEAD_LINES_FRAG = /* glsl */ `
                * (1.0 - smoothstep(0.92, 1.0, vUv.y));
 
     float density = 1.6 + uPitch * 1.6;
-    float flowA = sin(zCoord * 0.46 + uTime * 1.4 + uSide * 0.8) * (0.9 + uEnergy * 0.45)
+    float flowA = sin(zCoord * 0.46 + uTime * 1.4) * (0.9 + uEnergy * 0.45)
                 + cos(xDist * 0.55 - zCoord * 0.24 - uTime * 1.1) * 0.65;
     float phaseA = xDist * density + flowA * 1.65;
     float coreA = pow(max(0.0001, abs(cos(phaseA))), 24.0);
@@ -141,8 +140,7 @@ const LEAD_LINES_FRAG = /* glsl */ `
     vec3 colB = neonHue(fract(uPrevHue + 0.38 - d * 0.24 + uTime * 0.08));
     vec3 col = mix(colA, colB, clamp(coreB * 0.75 + waveFront * 0.5, 0.0, 1.0));
 
-    float sideGain = 0.78 + 0.35 * clamp(uSide * uSideBoost, -0.4, 1.0);
-    float alpha = clamp(lineVal * mask * sideGain * (0.26 + uEnergy * 0.44), 0.0, 0.58);
+    float alpha = clamp(lineVal * mask * (0.26 + uEnergy * 0.44), 0.0, 0.56);
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -337,7 +335,6 @@ export class CatnipBrigadeScene implements VisualizerScene {
   private leadGroundEnergy = 0.06;
   private leadGroundSmoothed = 0.06;
   private leadPulseAge = 2.0;
-  private leadSideBias = 1.0;
   private groundScroll = 0;
   private leadActiveLane = 0;
   private leadLaneGlow = 0;
@@ -404,7 +401,6 @@ export class CatnipBrigadeScene implements VisualizerScene {
           uPattern: { value: this.leadPattern },
           uPulse: { value: this.leadPulseAge },
           uSide: { value: side },
-          uSideBoost: { value: this.leadSideBias },
         },
       });
     this.leadLinesMatL = makeLeadLinesMat(-1.0);
@@ -557,8 +553,8 @@ export class CatnipBrigadeScene implements VisualizerScene {
     this.disposables.push(leafGeo, leafMat, flowerGeo, flowerMat);
     this.initCatnipField();
 
-    // 520 Crisp faceted mowing shards (emerald greens + lavender blossom tips)
-    const clipGeo = new THREE.ConeGeometry(0.085, 0.26, 3);
+    // Crisp faceted mowing shards (emerald greens + lavender blossom tips)
+    const clipGeo = new THREE.ConeGeometry(0.068, 0.21, 3);
     clipGeo.rotateX(Math.PI / 2);
     const clipMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -1049,7 +1045,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
       c.rot = Math.random() * Math.PI * 2;
       c.vRot = (Math.random() - 0.5) * 16 * velMult;
       c.life = 0;
-      c.maxLife = 0.48 + Math.random() * 0.28;
+      c.maxLife = 0.38 + Math.random() * 0.20;
 
       const colorChoice =
         Math.random() < 0.18
@@ -1064,73 +1060,90 @@ export class CatnipBrigadeScene implements VisualizerScene {
   }
 
   private spawnLeadEffect(note: number, vel: number): void {
-    const laneIdx = note % LANE_XS.length;
-    const laneX = LANE_XS[laneIdx];
+    const pairIdx = note % 2; // 0 = outer pair (±3.15, cats 0 & 3), 1 = inner pair (±1.05, cats 1 & 2)
+    const leftIdx = pairIdx === 0 ? 0 : 1;
+    const rightIdx = pairIdx === 0 ? 3 : 2;
+    const pairAbsX = Math.abs(LANE_XS[leftIdx]);
+    const pairZ = 0.5 * (this.cats[leftIdx].root.position.z + this.cats[rightIdx].root.position.z);
     const pitchNorm = (note % 24) / 23;
     const hue = (note % 12) / 12;
     const variant = note % 4;
 
     if (variant === 0) {
-      // Expanding glowing halo ring rising up from the selected cat
-      const p = this.leadRings[this.leadRingCursor];
-      this.leadRingCursor = (this.leadRingCursor + 1) % LEAD_POOL_SIZE;
-      p.active = true;
-      p.x = laneX;
-      p.y = 0.25;
-      p.z = this.cats[laneIdx].root.position.z - 0.2;
-      p.vx = 0;
-      p.vy = 2.6 + vel * 2.4;
-      p.vz = 0;
-      p.hue = hue;
-      p.scaleBase = 0.8 + pitchNorm * 0.6;
-      p.life = 0;
-      p.maxLife = 0.9;
+      // Twin expanding halo rings rising up from the symmetric cat pair
+      for (const side of [-1, 1]) {
+        const p = this.leadRings[this.leadRingCursor];
+        this.leadRingCursor = (this.leadRingCursor + 1) % LEAD_POOL_SIZE;
+        p.active = true;
+        p.x = side * pairAbsX;
+        p.y = 0.25;
+        p.z = pairZ - 0.2;
+        p.vx = 0;
+        p.vy = 2.6 + vel * 2.4;
+        p.vz = 0;
+        p.hue = hue;
+        p.scaleBase = 0.78 + pitchNorm * 0.55;
+        p.life = 0;
+        p.maxLife = 0.9;
+      }
     } else if (variant === 1) {
-      // Arcing sky comet streaking across above the brigade
-      const p = this.leadComets[this.leadCometCursor];
-      this.leadCometCursor = (this.leadCometCursor + 1) % LEAD_POOL_SIZE;
-      const fromLeft = note % 2 === 1;
-      p.active = true;
-      p.x = fromLeft ? -5.2 : 5.2;
-      p.y = 2.0 + pitchNorm * 3.0;
-      p.z = -3.0 - (note % 5) * 0.9;
-      p.vx = (fromLeft ? 1 : -1) * (8.5 + vel * 5.0);
-      p.vy = 1.6;
-      p.vz = -1.2;
-      p.hue = hue;
-      p.scaleBase = 0.9 + vel * 0.6;
-      p.life = 0;
-      p.maxLife = 1.05;
+      // Twin mirrored sky comets arcing across above the brigade
+      const outward = note % 2 === 1;
+      const speedX = 7.8 + vel * 4.5;
+      const y = 2.0 + pitchNorm * 2.8;
+      const z = -3.0 - (note % 5) * 0.9;
+      for (const side of [-1, 1]) {
+        const p = this.leadComets[this.leadCometCursor];
+        this.leadCometCursor = (this.leadCometCursor + 1) % LEAD_POOL_SIZE;
+        p.active = true;
+        p.x = outward ? side * 0.75 : side * 5.4;
+        p.y = y;
+        p.z = z;
+        p.vx = outward ? side * speedX : -side * speedX;
+        p.vy = 1.6;
+        p.vz = -1.2;
+        p.hue = hue;
+        p.scaleBase = 0.85 + vel * 0.55;
+        p.life = 0;
+        p.maxLife = 1.0;
+      }
     } else if (variant === 2) {
-      // Rising hexagonal light pillar spotlighting the selected cat's lane
-      const p = this.leadBeams[this.leadBeamCursor];
-      this.leadBeamCursor = (this.leadBeamCursor + 1) % LEAD_POOL_SIZE;
-      p.active = true;
-      p.x = laneX;
-      p.y = 2.75;
-      p.z = this.cats[laneIdx].root.position.z - 0.3;
-      p.vx = 0;
-      p.vy = 0;
-      p.vz = 0;
-      p.hue = hue;
-      p.scaleBase = 0.85 + vel * 0.55;
-      p.life = 0;
-      p.maxLife = 0.72;
+      // Twin rising hexagonal light pillars spotlighting the symmetric cat pair
+      for (const side of [-1, 1]) {
+        const p = this.leadBeams[this.leadBeamCursor];
+        this.leadBeamCursor = (this.leadBeamCursor + 1) % LEAD_POOL_SIZE;
+        p.active = true;
+        p.x = side * pairAbsX;
+        p.y = 2.75;
+        p.z = pairZ - 0.3;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = 0;
+        p.hue = hue;
+        p.scaleBase = 0.8 + vel * 0.5;
+        p.life = 0;
+        p.maxLife = 0.72;
+      }
     } else {
-      // Popping rotating geometric starburst high at pitch-mapped X & Y
-      const p = this.leadStars[this.leadStarCursor];
-      this.leadStarCursor = (this.leadStarCursor + 1) % LEAD_POOL_SIZE;
-      p.active = true;
-      p.x = -3.6 + pitchNorm * 7.2;
-      p.y = 1.6 + ((note % 12) / 11) * 3.0;
-      p.z = -1.6 - (note % 4) * 1.1;
-      p.vx = 0;
-      p.vy = 0.8 + vel * 0.7;
-      p.vz = 0;
-      p.hue = hue;
-      p.scaleBase = 0.95 + vel * 0.7;
-      p.life = 0;
-      p.maxLife = 0.85;
+      // Twin mirrored geometric starbursts high at pitch-mapped ±X & Y
+      const starAbsX = 1.1 + pitchNorm * 3.0;
+      const y = 1.6 + ((note % 12) / 11) * 2.8;
+      const z = -1.6 - (note % 4) * 1.1;
+      for (const side of [-1, 1]) {
+        const p = this.leadStars[this.leadStarCursor];
+        this.leadStarCursor = (this.leadStarCursor + 1) % LEAD_POOL_SIZE;
+        p.active = true;
+        p.x = side * starAbsX;
+        p.y = y;
+        p.z = z;
+        p.vx = side * 0.35;
+        p.vy = 0.8 + vel * 0.7;
+        p.vz = 0;
+        p.hue = hue;
+        p.scaleBase = 0.9 + vel * 0.6;
+        p.life = 0;
+        p.maxLife = 0.85;
+      }
     }
   }
 
@@ -1340,7 +1353,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
         if (this.motionFactor > 0.05 && cat.hopY <= MOWER_AIRBORNE_CUT_Y) {
           const speedRatio = this.getSpeedRatio();
           const shardScale = Math.pow(speedRatio, 1.45);
-          const count = Math.max(2, Math.min(26, Math.round(14 * shardScale)));
+          const count = Math.max(1, Math.min(8, Math.round(4 * shardScale)));
           this.emitClippings(
             cat.root.position.x,
             0.16 + cat.hopY * 0.5,
@@ -1364,7 +1377,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
         if (this.motionFactor > 0.05 && cat.hopY <= MOWER_AIRBORNE_CUT_Y) {
           const speedRatio = this.getSpeedRatio();
           const shardScale = Math.pow(speedRatio, 1.45);
-          const count = Math.max(1, Math.min(20, Math.round(10 * shardScale)));
+          const count = Math.max(1, Math.min(6, Math.round(3 * shardScale)));
           this.emitClippings(
             cat.root.position.x,
             0.16 + cat.hopY * 0.5,
@@ -1392,10 +1405,13 @@ export class CatnipBrigadeScene implements VisualizerScene {
           Math.max(this.leadGroundEnergy, 0.42) + 0.42 * vel,
         );
         this.leadPulseAge = 0;
-        this.leadSideBias = event.note % 2 === 0 ? -1 : 1;
-        this.leadActiveLane = event.note % this.cats.length;
+        const pairIdx = event.note % 2;
+        this.leadActiveLane = pairIdx;
         this.leadLaneGlow = 1.0;
-        this.cats[this.leadActiveLane].leadGroove = 1.0;
+        const leftCatIdx = pairIdx === 0 ? 0 : 1;
+        const rightCatIdx = pairIdx === 0 ? 3 : 2;
+        this.cats[leftCatIdx].leadGroove = 1.0;
+        this.cats[rightCatIdx].leadGroove = 1.0;
         this.spawnLeadEffect(event.note, vel);
         break;
       }
@@ -1464,11 +1480,17 @@ export class CatnipBrigadeScene implements VisualizerScene {
           this.leadDummy.scale.set(0.65 * fade, 0.65 * fade, p.scaleBase * 3.8 * fade);
         } else if (kind === 'beam') {
           const w = p.scaleBase * (0.65 + (1 - t) * 0.7) * fade;
-          this.leadDummy.rotation.set(0, p.life * 2.5, 0);
+          const spinSign = p.x < 0 ? -1 : 1;
+          this.leadDummy.rotation.set(0, spinSign * p.life * 2.5, 0);
           this.leadDummy.scale.set(w, 0.4 + fade * 0.85, w);
         } else {
           const s = p.scaleBase * (0.65 + fade * 1.35);
-          this.leadDummy.rotation.set(p.life * 4.5, p.life * 6.0, p.life * 3.2);
+          const spinSign = p.x < 0 ? -1 : 1;
+          this.leadDummy.rotation.set(
+            p.life * 4.5,
+            spinSign * p.life * 6.0,
+            spinSign * p.life * 3.2,
+          );
           this.leadDummy.scale.setScalar(Math.max(0.001, s));
         }
         this.tempColor.setHSL(p.hue, 0.92, 0.5 + fade * 0.25);
@@ -1533,7 +1555,6 @@ export class CatnipBrigadeScene implements VisualizerScene {
       lu.uPitch.value = this.leadPitch;
       lu.uPattern.value = this.leadPattern;
       lu.uPulse.value = this.leadPulseAge;
-      lu.uSideBoost.value = this.leadSideBias;
     }
     this.chordBloom = this.synthsMuted ? 0 : Math.max(0, this.chordBloom - safeDt * 1.4);
 
@@ -1550,6 +1571,9 @@ export class CatnipBrigadeScene implements VisualizerScene {
 
     const m = this.motionFactor;
     const hopTempoScale = Math.max(0.85, Math.min(2.0, this.currentBpm / 120));
+    const hopDt = Math.min(0.1, Math.abs(dt));
+    const hopSteps = Math.max(1, Math.ceil(hopDt / (1 / 60)));
+    const hopStepDt = hopDt / hopSteps;
 
     // Animate cats & chunky mowers marching forward in -Z (stand still when stopped/all muted!)
     for (let i = 0; i < this.cats.length; i++) {
@@ -1561,14 +1585,17 @@ export class CatnipBrigadeScene implements VisualizerScene {
       const turboScale = 1 + cat.turbo * 0.55;
       cat.stridePhase += safeDt * 8.2 * bpmRatio * (1 + cat.turbo * 0.45) * m * dir;
 
-      // Hop lift & soft ceiling clamp
-      cat.hopVel -= 16.5 * hopTempoScale * hopTempoScale * safeDt;
-      cat.hopY = Math.max(0, cat.hopY + cat.hopVel * safeDt);
-      if (cat.hopY > 3.8) {
-        cat.hopY = 3.8;
-        cat.hopVel = Math.min(0, cat.hopVel);
+      // Hop lift & soft ceiling clamp (substepped on real frame time so slow frames can't strand cats mid-air)
+      const hopGravity = 16.5 * hopTempoScale * hopTempoScale;
+      for (let s = 0; s < hopSteps; s++) {
+        cat.hopVel -= hopGravity * hopStepDt;
+        cat.hopY = Math.max(0, cat.hopY + cat.hopVel * hopStepDt);
+        if (cat.hopY > 3.8) {
+          cat.hopY = 3.8;
+          cat.hopVel = Math.min(0, cat.hopVel);
+        }
+        if (cat.hopY === 0 && cat.hopVel < 0) cat.hopVel = 0;
       }
-      if (cat.hopY === 0 && cat.hopVel < 0) cat.hopVel = 0;
 
       const stride = Math.sin(cat.stridePhase) * m;
       const bob = Math.abs(Math.cos(cat.stridePhase)) * 0.07 * turboScale * m;
@@ -1611,7 +1638,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     }
 
     // Scroll catnip field +Z relative to cats (-Z forward motion) & slice stalks when moving & grounded
-    const shardsPerStalk = Math.max(0.45, Math.min(7.5, Math.pow(speedRatio, 1.55) * 3.0));
+    const shardsPerStalk = Math.max(0.18, Math.min(2.0, Math.pow(speedRatio, 1.5) * 0.78));
     for (let i = 0; i < CATNIP_COUNT; i++) {
       let z = this.nipZ[i] + travel;
       if (z > SCROLL_Z_MAX) {
@@ -1669,7 +1696,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
         const fade = 1 - c.life / c.maxLife;
         this.clippingDummy.position.set(c.x, c.y, c.z);
         this.clippingDummy.rotation.set(c.rot, c.rot * 0.7, c.rot * 0.4);
-        this.clippingDummy.scale.setScalar(0.75 + fade * 0.9);
+        this.clippingDummy.scale.setScalar(0.62 + fade * 0.65);
       }
       this.clippingDummy.updateMatrix();
       this.clippingMesh.setMatrixAt(i, this.clippingDummy.matrix);
@@ -1740,7 +1767,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
     const fMat = this.catnipFlowerMesh.material as THREE.MeshStandardMaterial;
     fMat.emissiveIntensity = 0.22 + this.leadShimmer * 0.85 + this.chordBloom * 0.35;
     const trip = this.chordTripSmoothed;
-    const leadLaneX = LANE_XS[this.leadActiveLane];
+    const leadPairAbsX = Math.abs(LANE_XS[this.leadActiveLane]);
 
     for (let i = 0; i < CATNIP_COUNT; i++) {
       const cut = this.nipCut[i];
@@ -1813,7 +1840,7 @@ export class CatnipBrigadeScene implements VisualizerScene {
         this.catnipFlowerMesh.setMatrixAt(i, this.catnipDummy.matrix);
 
         this.tempColor.copy(this.flowerBaseColor).lerp(this.flowerGlowColor, this.leadShimmer * 0.7);
-        if (this.leadLaneGlow > 0.02 && Math.abs(this.nipX[i] - leadLaneX) < 1.1) {
+        if (this.leadLaneGlow > 0.02 && Math.abs(Math.abs(this.nipX[i]) - leadPairAbsX) < 1.1) {
           this.tripColor.setHSL(this.leadHue, 0.92, 0.72);
           this.tempColor.lerp(this.tripColor, Math.min(0.85, this.leadLaneGlow * 0.78));
         } else if (trip > 0.02) {
