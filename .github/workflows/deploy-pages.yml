@@ -1,8 +1,9 @@
 name: Deploy to GitHub Pages
 
-# Auto-deploy runs on Cloudflare Workers while this repo is private;
-# trigger Pages manually if the repo is made public later.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:

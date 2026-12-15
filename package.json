@@ -6,13 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview",
-    "deploy": "cf deploy"
+    "preview": "vite preview"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^2.0.3",
     "@types/three": "^0.187.0",
-    "cf": "^1.1.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.3"
   },
