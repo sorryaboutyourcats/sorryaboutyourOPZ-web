@@ -45,8 +45,10 @@ export class XrStageRig {
     this.renderer = renderer;
     this.renderer.xr.enabled = true;
     this.renderer.xr.setReferenceSpaceType('local-floor');
+    this.renderer.xr.setFramebufferScaleFactor(0.7);
+    this.renderer.xr.setFoveation(1);
 
-    this.screenTarget = new THREE.WebGLRenderTarget(1280, 720, {
+    this.screenTarget = new THREE.WebGLRenderTarget(1024, 576, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
@@ -247,7 +249,7 @@ export class XrStageRig {
       }
 
       const session = await navigator.xr.requestSession('immersive-vr', {
-        optionalFeatures: ['local-floor', 'bounded-floor', 'layers'],
+        optionalFeatures: ['local-floor', 'bounded-floor'],
       });
 
       this.activeSession = session;
@@ -273,7 +275,24 @@ export class XrStageRig {
         this.renderer.xr.setReferenceSpaceType('local');
       }
 
-      await this.renderer.xr.setSession(session);
+      // Work around Chromium 156+ / SteamVR XRProjectionLayer issues by letting Three.js use XRWebGLLayer
+      const bindingProto =
+        typeof XRWebGLBinding !== 'undefined'
+          ? (XRWebGLBinding.prototype as unknown as Record<string, unknown>)
+          : null;
+      const savedDesc = bindingProto
+        ? Object.getOwnPropertyDescriptor(bindingProto, 'createProjectionLayer')
+        : undefined;
+      if (bindingProto && savedDesc?.configurable) {
+        delete bindingProto.createProjectionLayer;
+      }
+      try {
+        await this.renderer.xr.setSession(session);
+      } finally {
+        if (bindingProto && savedDesc) {
+          Object.defineProperty(bindingProto, 'createProjectionLayer', savedDesc);
+        }
+      }
       this.notify();
     } catch (err) {
       console.warn('WebXR VR session failed to start:', err);

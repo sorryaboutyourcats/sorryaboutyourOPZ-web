@@ -194,6 +194,25 @@ export class HudController {
     });
     leftGroup.appendChild(this.midiSelectEl);
 
+    const rescanMidiBtn = document.createElement('button');
+    rescanMidiBtn.type = 'button';
+    rescanMidiBtn.className = 'deck-btn';
+    rescanMidiBtn.id = 'midi-rescan-btn';
+    rescanMidiBtn.textContent = '↻ MIDI';
+    rescanMidiBtn.title = 'Rescan USB / Web MIDI devices';
+    rescanMidiBtn.addEventListener('click', () => {
+      this.monitorEl.textContent = 'MIDI: Rescanning devices…';
+      void this.midiBus.rescan().then(() => {
+        const count = this.midiBus.getDevices().length;
+        const st = this.midiBus.getStatus();
+        this.monitorEl.textContent =
+          count > 0
+            ? `MIDI: Found ${count} input(s) (${this.midiBus.getDevices().map((d) => d.name).join(', ')})`
+            : `MIDI: 0 inputs visible to browser (status: ${st})`;
+      });
+    });
+    leftGroup.appendChild(rescanMidiBtn);
+
     // Webcam contextual controls
     this.webcamControlsEl = document.createElement('div');
     this.webcamControlsEl.className = 'toolbar-group hidden';

@@ -18,7 +18,7 @@ type DevicesListener = (
   status: MidiAccessStatus,
 ) => void;
 
-const OPZ_NAME_REGEX = /op-?z/i;
+const OPZ_NAME_REGEX = /op-?z|teenage\s*engineering/i;
 
 export class OpzMidiBus {
   private midiAccess: MIDIAccess | null = null;
@@ -43,12 +43,13 @@ export class OpzMidiBus {
       return;
     }
 
+    // Request standard MIDI first (we don't use SysEx, and Linux/SteamOS Chromium can reject sysex: true)
     try {
-      this.midiAccess = await navigator.requestMIDIAccess({ sysex: true });
+      this.midiAccess = await navigator.requestMIDIAccess({ sysex: false });
       this.status = 'ready';
     } catch {
       try {
-        this.midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+        this.midiAccess = await navigator.requestMIDIAccess();
         this.status = 'ready';
       } catch {
         this.status = 'denied';
@@ -61,6 +62,10 @@ export class OpzMidiBus {
       this.syncDevices();
     };
     this.syncDevices(true);
+  }
+
+  async rescan(): Promise<void> {
+    await this.init();
   }
 
   private syncDevices(allowAutoSelectOpz = false): void {
@@ -101,9 +106,14 @@ export class OpzMidiBus {
     this.midiAccess.inputs.forEach((input) => {
       const shouldListen =
         this.selectedInputId === 'all' || input.id === this.selectedInputId;
-      input.onmidimessage = shouldListen
-        ? (ev: MIDIMessageEvent) => this.handleRawMidiMessage(ev)
-        : null;
+      if (shouldListen) {
+        if (typeof input.open === 'function' && input.connection !== 'open') {
+          void input.open().catch(() => {});
+        }
+        input.onmidimessage = (ev: MIDIMessageEvent) => this.handleRawMidiMessage(ev);
+      } else {
+        input.onmidimessage = null;
+      }
     });
   }
 
