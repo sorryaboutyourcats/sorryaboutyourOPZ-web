@@ -59,6 +59,8 @@ Open `http://localhost:5173` in Brave/Chrome.
 - **Synth Bank (`113–124`)**: Binary B (`113`), Tube B (`114`), Bloom B (`115`), Degrade B (`116`), Digital Glitch B (`117`), Halftone (`118`), Ramp B (`119`), Analog Glitch B (`120`), Mirror B (`121`), Desaturation (`122`), Motion + Hue B (`123`), Vignette B (`124`, velocity-scaled).
 
 ## VR & AR (Steam Frame & Meta Quest 3)
+> **Note:** WebXR VR and AR passthrough support for **Steam Frame** and **Meta Quest 3** is built in, **but `sorryaboutyourcats` has not tested it on hardware yet** — feedback/bug reports are welcome!
+
 - **Enter VR (`immersive-vr`)**: Renders native stereo 3D scenes directly around you (with Bardo Crossing surrounding you 360° and Catnip Brigade / Tombola Vault / 3D Stage in full spatial scale) or projects 2D scenes onto a curved WebXR cinema screen flanked by 8 OP-Z pillars.
 - **Enter AR (`immersive-ar`)**: Enables mixed-reality passthrough (`alpha: true`) so solid room walls/floors hide automatically, placing the cats pushing mowers, floating marble tombola, 3D walls, or dimensional Bardo portal directly into your physical room.
 - **XR: 3D / XR: Screen toggle**: Switch at any time between native stereo 3D and the spatial curved screen, or use VR/AR controller triggers/grips/thumbsticks (`Next`/`Prev` mode, `Squeeze`/`B` toggle screen, thumbstick click toggle Demo).
