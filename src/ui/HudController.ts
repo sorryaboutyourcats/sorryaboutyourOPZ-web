@@ -123,12 +123,14 @@ export class HudController {
       <span class="pill-sep"></span>
       <span class="pill-mode-label" id="hud-pill-mode">1 · Mario & Friends</span>
       <button type="button" class="pill-btn" id="hud-toggle-btn" title="Toggle HUD (Tab)">Hide HUD [Tab]</button>
+      <button type="button" class="pill-btn" id="pill-fullscreen-btn" title="Toggle Fullscreen">Fullscreen</button>
     `;
     this.root.appendChild(pill);
     this.midiLedEl = pill.querySelector('#hud-midi-led')!;
     this.pillModeEl = pill.querySelector('#hud-pill-mode')!;
     this.hudToggleBtn = pill.querySelector('#hud-toggle-btn')!;
     this.hudToggleBtn.addEventListener('click', () => this.toggleCollapsed());
+    pill.querySelector('#pill-fullscreen-btn')!.addEventListener('click', () => this.callbacks.onToggleFullscreen());
 
     // 2. Top-right mode toast
     this.modeToastEl = document.createElement('div');
