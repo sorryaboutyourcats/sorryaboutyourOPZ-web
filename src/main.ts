@@ -170,16 +170,45 @@ function bootstrap(): void {
     activeScene.setXrMode?.(effectiveMode);
   }
 
+  const QUALITY_SCALES = [1.0, 0.82, 0.68, 0.56, 0.45, 0.35] as const;
+  let qualityIndex = 0;
+  let perfFrames = 0;
+  let perfAccumMs = 0;
+  let perfCooldownUntil = performance.now() + 900;
+  let upStreak = 0;
+
+  function applyRenderScale(): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const baseDpr = Math.min(2, window.devicePixelRatio || 1);
+    const scale = QUALITY_SCALES[qualityIndex];
+    const effectiveDpr = baseDpr * scale;
+    renderer.setPixelRatio(effectiveDpr);
+    renderer.setSize(w, h, false);
+    renderWidth = Math.max(320, Math.floor(w * effectiveDpr));
+    renderHeight = Math.max(180, Math.floor(h * effectiveDpr));
+    canvas.dataset.qualityScale = scale.toFixed(2);
+    if (!renderer.xr.isPresenting) {
+      pipeline.resize(renderWidth, renderHeight);
+    }
+    activeScene.setQualityScale?.(scale);
+    activeScene.onResize(w, h);
+  }
+
   function switchMode(modeId: VisualizerModeId): void {
     if (activeScene.id === modeId) return;
     activeScene.setXrMode?.('none');
     activeScene.onExit?.();
     activeScene = scenes[modeId];
+    activeScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
     activeScene.onResize(window.innerWidth, window.innerHeight);
     activeScene.onEnter?.();
     activeScene.onMuteChange?.(fxState.getMuteSnapshot());
     syncSceneXrMode();
     hud.setActiveMode(modeId, true);
+    perfFrames = 0;
+    perfAccumMs = 0;
+    perfCooldownUntil = performance.now() + 900;
   }
 
   function stepMode(delta: number): void {
@@ -197,20 +226,18 @@ function bootstrap(): void {
   }
 
   function handleResize(): void {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(w, h, false);
-    renderWidth = Math.max(1, Math.floor(w * dpr));
-    renderHeight = Math.max(1, Math.floor(h * dpr));
-    if (!renderer.xr.isPresenting) {
-      pipeline.resize(renderWidth, renderHeight);
-    }
-    activeScene.onResize(w, h);
+    applyRenderScale();
+    perfFrames = 0;
+    perfAccumMs = 0;
+    perfCooldownUntil = performance.now() + 800;
   }
 
   window.addEventListener('resize', handleResize);
+  document.addEventListener('visibilitychange', () => {
+    perfFrames = 0;
+    perfAccumMs = 0;
+    perfCooldownUntil = performance.now() + 1000;
+  });
   handleResize();
   activeScene.onEnter?.();
   hud.setActiveMode('mario', false);
@@ -329,8 +356,38 @@ function bootstrap(): void {
 
   renderer.setAnimationLoop(() => {
     const now = performance.now();
-    const rawDt = Math.min(0.1, (now - lastTime) / 1000);
+    const frameMs = Math.max(0, now - lastTime);
+    const rawDt = Math.min(0.1, frameMs / 1000);
     lastTime = now;
+
+    if (!renderer.xr.isPresenting && !document.hidden && now >= perfCooldownUntil && frameMs < 2500) {
+      perfFrames += 1;
+      perfAccumMs += frameMs;
+      if (perfAccumMs >= 750 && perfFrames >= 2) {
+        const fps = (perfFrames * 1000) / perfAccumMs;
+        canvas.dataset.fps = String(Math.round(fps));
+        perfFrames = 0;
+        perfAccumMs = 0;
+
+        if (fps < 42 && qualityIndex < QUALITY_SCALES.length - 1) {
+          const drop = fps < 18 ? 2 : 1;
+          qualityIndex = Math.min(QUALITY_SCALES.length - 1, qualityIndex + drop);
+          upStreak = 0;
+          perfCooldownUntil = now + 900;
+          applyRenderScale();
+        } else if (fps >= 55 && qualityIndex > 0) {
+          upStreak += 1;
+          if (upStreak >= 4) {
+            qualityIndex -= 1;
+            upStreak = 0;
+            perfCooldownUntil = now + 1000;
+            applyRenderScale();
+          }
+        } else {
+          upStreak = 0;
+        }
+      }
+    }
 
     demoSequencer.update(rawDt);
     fxState.update(rawDt);

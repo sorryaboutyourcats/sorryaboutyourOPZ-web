@@ -36,6 +36,7 @@ export interface VisualizerScene {
   onTape?(tape: TapeSnapshot): void;
   onMuteChange?(mutes: MuteSnapshot): void;
   setXrMode?(mode: XrSessionMode): void;
+  setQualityScale?(scale: number): void;
   update(dt: number, elapsed: number): void;
   dispose(): void;
 }

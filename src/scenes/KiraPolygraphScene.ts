@@ -127,6 +127,9 @@ export class KiraPolygraphScene implements VisualizerScene {
 
   private canvasW = 1280;
   private canvasH = 720;
+  private lastCssW = 1280;
+  private lastCssH = 720;
+  private qualityScale = 1.0;
   private needsClearPaper = true;
 
   // Controls (CC 1-4)
@@ -251,10 +254,19 @@ export class KiraPolygraphScene implements VisualizerScene {
     }
   }
 
+  setQualityScale(scale: number): void {
+    const clamped = Math.max(0.3, Math.min(1, scale));
+    if (Math.abs(clamped - this.qualityScale) < 0.02) return;
+    this.qualityScale = clamped;
+    this.onResize(this.lastCssW, this.lastCssH);
+  }
+
   onResize(width: number, height: number): void {
     const safeW = Math.max(1, width);
     const safeH = Math.max(1, height);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.lastCssW = safeW;
+    this.lastCssH = safeH;
+    const dpr = Math.min(2, window.devicePixelRatio || 1) * this.qualityScale;
     const maxDim = 5120;
     const rawW = Math.round(safeW * dpr);
     const rawH = Math.round(safeH * dpr);
