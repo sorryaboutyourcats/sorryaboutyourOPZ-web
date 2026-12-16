@@ -321,10 +321,13 @@ export class PostProcessPipeline {
       this.glitchEffectMat.uniforms.uColorIntensity.value = ci;
     }
 
-    // Fast path: no effects enabled and rendering directly to screen
-    if (!fx.hasAnyEnabled() && !tapeActive && outputTarget === null) {
+    // Fast path: no effects enabled — render directly into outputTarget (screen or VR cinema target)
+    if (!fx.hasAnyEnabled() && !tapeActive) {
       this.motionSeeded = false;
-      this.renderer.setRenderTarget(null);
+      this.renderer.setRenderTarget(outputTarget);
+      if (outputTarget !== null) {
+        this.renderer.clear();
+      }
       this.renderer.render(scene, camera);
       return;
     }

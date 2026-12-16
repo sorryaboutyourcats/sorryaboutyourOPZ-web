@@ -54,12 +54,6 @@ function bootstrap(): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.xr.enabled = true;
-  const xrGl = renderer.getContext() as WebGL2RenderingContext & {
-    makeXRCompatible?: () => Promise<void>;
-  };
-  if (typeof xrGl.makeXRCompatible === 'function') {
-    void xrGl.makeXRCompatible().catch(() => {});
-  }
 
   const midiBus = new OpzMidiBus();
   const fxState = new FxState(midiBus);
@@ -459,6 +453,7 @@ function bootstrap(): void {
     activeScene.update(sceneDt, tapeElapsed);
 
     if (renderer.xr.isPresenting) {
+      const xrRenderTarget = renderer.getRenderTarget();
       xrRig.update(rawDt);
       const status = xrRig.getStatus();
       const useNativeXr =
@@ -467,14 +462,16 @@ function bootstrap(): void {
         !status.preferCinemaScreen;
 
       if (useNativeXr) {
-        renderer.setRenderTarget(null);
+        renderer.setRenderTarget(xrRenderTarget);
         renderer.setClearColor(0x000000, status.activeMode === 'ar' ? 0 : 1);
         renderer.render(activeScene.scene, activeScene.camera);
       } else {
         const prevXr = renderer.xr.enabled;
         renderer.xr.enabled = false;
         renderer.setClearColor(0x000000, 1);
-        pipeline.resize(xrRig.screenTarget.width, xrRig.screenTarget.height);
+        if (fxState.hasAnyEnabled() || snapshot.alteration > 0.015) {
+          pipeline.resize(xrRig.screenTarget.width, xrRig.screenTarget.height);
+        }
         pipeline.render(
           activeScene.scene,
           activeScene.camera,
@@ -485,7 +482,7 @@ function bootstrap(): void {
           snapshot,
         );
         renderer.xr.enabled = prevXr;
-        renderer.setRenderTarget(null);
+        renderer.setRenderTarget(xrRenderTarget);
         renderer.setClearColor(0x000000, status.activeMode === 'ar' ? 0 : 1);
         renderer.render(xrRig.scene, xrFallbackCamera);
       }

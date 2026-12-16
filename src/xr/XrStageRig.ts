@@ -46,7 +46,7 @@ export class XrStageRig {
     this.renderer.xr.enabled = true;
     this.renderer.xr.setReferenceSpaceType('local-floor');
 
-    this.screenTarget = new THREE.WebGLRenderTarget(1920, 1080, {
+    this.screenTarget = new THREE.WebGLRenderTarget(1280, 720, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
@@ -246,16 +246,8 @@ export class XrStageRig {
         await this.activeSession.end().catch(() => {});
       }
 
-      const gl = this.renderer.getContext() as WebGL2RenderingContext & {
-        makeXRCompatible?: () => Promise<void>;
-      };
-      if (typeof gl.makeXRCompatible === 'function') {
-        await gl.makeXRCompatible().catch(() => {});
-      }
-
-      this.renderer.xr.setReferenceSpaceType('local-floor');
       const session = await navigator.xr.requestSession('immersive-vr', {
-        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+        optionalFeatures: ['local-floor', 'bounded-floor', 'layers'],
       });
 
       this.activeSession = session;
@@ -273,15 +265,21 @@ export class XrStageRig {
         }
       });
 
+      // Probe local-floor before calling Three.js setSession so setSession is only invoked once
       try {
-        await this.renderer.xr.setSession(session);
+        await session.requestReferenceSpace('local-floor');
+        this.renderer.xr.setReferenceSpaceType('local-floor');
       } catch {
         this.renderer.xr.setReferenceSpaceType('local');
-        await this.renderer.xr.setSession(session);
       }
+
+      await this.renderer.xr.setSession(session);
       this.notify();
     } catch (err) {
       console.warn('WebXR VR session failed to start:', err);
+      if (this.activeSession) {
+        await this.activeSession.end().catch(() => {});
+      }
       this.activeSession = null;
       this.activeMode = 'none';
       this.applyVisualMode('none');
