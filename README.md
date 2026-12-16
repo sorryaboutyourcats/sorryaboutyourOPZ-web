@@ -20,11 +20,11 @@ Open `http://localhost:5173` in Brave/Chrome.
 | Key | Mode | Notes |
 | --- | --- | --- |
 | `1` | **Mario & Friends** | Exact 1:1 port of `Assets/mario.unity` (all 10 pixel sprites + Ch 2 snare BG flash) |
-| `2` | **Mow Meow** | Low-poly cats pushing wide mowers through Chord-warped catnip beds beneath a dreamy Arp aurora sky (Native VR & AR) |
-| `3` | **Tunnel** | Seamless 360° Panoramical-inspired crossing tunnel, Perc shards, Sample monoliths, Arp outer rails & 3D Lead ribbons (Native VR & AR) |
+| `2` | **Mow Meow** | Low-poly cats pushing wide mowers through Chord-warped catnip beds beneath a dreamy Arp aurora sky (Native VR) |
+| `3` | **Tunnel** | Seamless 360° Panoramical-inspired crossing tunnel, Perc shards, Sample monoliths, Arp outer rails & 3D Lead ribbons (Native VR) |
 | `4` | **Kirapoly** | Processing-inspired paper-and-ink 16-step MIDI-clock-synced polygraph (homage to I Am Robot and Proud) |
-| `5` | **Tombola** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber (Native VR & AR) |
-| `6` | **Lines** | Extensible 8-row spring-reactive 3D pillar stage (Native VR & AR passthrough) |
+| `5` | **Tombola** | Physics-driven 3D marble tombola drum inside a Lidelsen-style OP-Z projection chamber (Native VR) |
+| `6` | **Lines** | Extensible 8-row spring-reactive 3D pillar stage (Native VR) |
 | `7` | **Webcam** | Port of `Assets/webcam.unity` (`getUserMedia` camera feed + reactive test pattern) |
 
 ### Other Shortcuts
@@ -58,12 +58,11 @@ Open `http://localhost:5173` in Brave/Chrome.
 - **Drum Bank (`101–112`)**: Binary A (`101`), Tube A (`102`), Bloom A (`103`), Degrade A (`104`), Digital Glitch A (`105`), ASCII (`106`), Ramp A (`107`), Analog Glitch A (`108`), Mirror A (`109`), Glitch (`110`), Motion + Hue A (`111`), Vignette A (`112`).
 - **Synth Bank (`113–124`)**: Binary B (`113`), Tube B (`114`), Bloom B (`115`), Degrade B (`116`), Digital Glitch B (`117`), Halftone (`118`), Ramp B (`119`), Analog Glitch B (`120`), Mirror B (`121`), Desaturation (`122`), Motion + Hue B (`123`), Vignette B (`124`, velocity-scaled).
 
-## VR & AR (Steam Frame & Meta Quest 3)
-> **Note:** WebXR VR and AR passthrough support for **Steam Frame** and **Meta Quest 3** is built in, **but `sorryaboutyourcats` has not tested it on hardware yet** — feedback/bug reports are welcome!
+## VR (Steam Frame / SteamVR)
+> **Note:** WebXR VR (`immersive-vr`) has only been tested with the site running in **Chrome on Windows** with **SteamVR** connected to a **Steam Frame** streaming it. **AR / XR (`immersive-ar` and the `XR` view toggle) has been disabled for now** to keep the scope smaller.
 
-- **Enter VR (`immersive-vr`)**: Renders native stereo 3D scenes directly around you (with Bardo Crossing surrounding you 360° and Catnip Brigade / Tombola Vault / 3D Stage in full spatial scale) or projects 2D scenes onto a curved WebXR cinema screen flanked by 8 OP-Z pillars.
-- **Enter AR (`immersive-ar`)**: Enables mixed-reality passthrough (`alpha: true`) so solid room walls/floors hide automatically, placing the cats pushing mowers, floating marble tombola, 3D walls, or dimensional Bardo portal directly into your physical room.
-- **XR: 3D / XR: Screen toggle**: Switch at any time between native stereo 3D and the spatial curved screen, or use VR/AR controller triggers/grips/thumbsticks (`Next`/`Prev` mode, `Squeeze`/`B` toggle screen, thumbstick click toggle Demo).
+- **Enter VR (`immersive-vr`)**: Renders native stereo 3D scenes directly around you (Mow Meow, Tunnel, Tombola, Lines) or projects 2D scenes (Mario & Friends, Kirapoly, Webcam) onto a curved WebXR cinema screen flanked by 8 OP-Z pillars.
+- **VR Controllers**: Trigger cycles modes (`Next`/`Prev`), and thumbstick click toggles Demo Groove.
 
 ## Extending the Visualizer
 
