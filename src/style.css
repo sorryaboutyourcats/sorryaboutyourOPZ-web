@@ -37,6 +37,12 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+#app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 #stage-canvas {
   display: block;
   width: 100vw;

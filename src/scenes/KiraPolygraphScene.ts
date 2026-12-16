@@ -275,15 +275,26 @@ export class KiraPolygraphScene implements VisualizerScene {
     const nextH = Math.max(240, Math.round(rawH * scale));
 
     if (nextW !== this.canvasW || nextH !== this.canvasH) {
+      let snapshot: HTMLCanvasElement | null = null;
+      if (!this.needsClearPaper && this.canvasW > 0 && this.canvasH > 0) {
+        snapshot = document.createElement('canvas');
+        snapshot.width = this.canvasW;
+        snapshot.height = this.canvasH;
+        snapshot.getContext('2d')?.drawImage(this.canvas, 0, 0);
+      }
       this.canvasW = nextW;
       this.canvasH = nextH;
       this.canvas.width = nextW;
       this.canvas.height = nextH;
+      if (snapshot) {
+        this.ctx.drawImage(snapshot, 0, 0, nextW, nextH);
+      } else {
+        this.needsClearPaper = true;
+      }
       this.texture.dispose();
       this.texture = this.makeTexture();
       this.mesh.material.map = this.texture;
       this.mesh.material.needsUpdate = true;
-      this.needsClearPaper = true;
     }
   }
 

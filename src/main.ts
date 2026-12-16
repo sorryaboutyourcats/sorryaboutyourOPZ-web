@@ -151,6 +151,7 @@ function bootstrap(): void {
     {
       onSelectMode: (modeId) => switchMode(modeId),
       onToggleFullscreen: () => toggleFullscreen(),
+      onToggleFullscreen169: () => toggleFullscreen169(),
       onBpmChange: (bpm) => {
         kiraPolygraphScene.setFallbackBpm(bpm);
         catnipBrigadeScene.setFallbackBpm(bpm);
@@ -172,14 +173,35 @@ function bootstrap(): void {
 
   const QUALITY_SCALES = [1.0, 0.82, 0.68, 0.56, 0.45, 0.35] as const;
   let qualityIndex = 0;
+  let minAllowedQualityIndex = 0;
+  let fullscreen169Mode = false;
   let perfFrames = 0;
   let perfAccumMs = 0;
   let perfCooldownUntil = performance.now() + 900;
   let upStreak = 0;
 
+  function getStageCssSize(): { w: number; h: number } {
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    if (fullscreen169Mode && document.fullscreenElement) {
+      const targetAspect = 16 / 9;
+      if (winW / Math.max(1, winH) > targetAspect) {
+        return { w: Math.round(winH * targetAspect), h: winH };
+      }
+      return { w: winW, h: Math.round(winW / targetAspect) };
+    }
+    return { w: winW, h: winH };
+  }
+
   function applyRenderScale(): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const { w, h } = getStageCssSize();
+    if (fullscreen169Mode && document.fullscreenElement) {
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+    } else {
+      canvas.style.width = '100vw';
+      canvas.style.height = '100vh';
+    }
     const baseDpr = Math.min(2, window.devicePixelRatio || 1);
     const scale = QUALITY_SCALES[qualityIndex];
     const effectiveDpr = baseDpr * scale;
@@ -200,8 +222,9 @@ function bootstrap(): void {
     activeScene.setXrMode?.('none');
     activeScene.onExit?.();
     activeScene = scenes[modeId];
+    const { w, h } = getStageCssSize();
     activeScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
-    activeScene.onResize(window.innerWidth, window.innerHeight);
+    activeScene.onResize(w, h);
     activeScene.onEnter?.();
     activeScene.onMuteChange?.(fxState.getMuteSnapshot());
     syncSceneXrMode();
@@ -219,18 +242,45 @@ function bootstrap(): void {
 
   function toggleFullscreen(): void {
     if (!document.fullscreenElement) {
+      fullscreen169Mode = false;
       void document.documentElement.requestFullscreen().catch(() => {});
+    } else if (fullscreen169Mode) {
+      fullscreen169Mode = false;
+      handleResize();
     } else {
       void document.exitFullscreen().catch(() => {});
     }
   }
 
+  function toggleFullscreen169(): void {
+    if (!document.fullscreenElement) {
+      fullscreen169Mode = true;
+      void document.documentElement.requestFullscreen().catch(() => {});
+    } else if (!fullscreen169Mode) {
+      fullscreen169Mode = true;
+      handleResize();
+    } else {
+      fullscreen169Mode = false;
+      void document.exitFullscreen().catch(() => {});
+    }
+  }
+
   function handleResize(): void {
+    minAllowedQualityIndex = 0;
+    qualityIndex = 0;
+    upStreak = 0;
     applyRenderScale();
     perfFrames = 0;
     perfAccumMs = 0;
     perfCooldownUntil = performance.now() + 800;
   }
+
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) {
+      fullscreen169Mode = false;
+    }
+    handleResize();
+  });
 
   window.addEventListener('resize', handleResize);
   document.addEventListener('visibilitychange', () => {
@@ -370,17 +420,24 @@ function bootstrap(): void {
         perfAccumMs = 0;
 
         if (fps < 42 && qualityIndex < QUALITY_SCALES.length - 1) {
-          const drop = fps < 18 ? 2 : 1;
-          qualityIndex = Math.min(QUALITY_SCALES.length - 1, qualityIndex + drop);
+          const prevIndex = qualityIndex;
+          if (fps < 15) {
+            qualityIndex = QUALITY_SCALES.length - 1;
+            minAllowedQualityIndex = qualityIndex;
+          } else {
+            const drop = fps < 28 ? 2 : 1;
+            qualityIndex = Math.min(QUALITY_SCALES.length - 1, qualityIndex + drop);
+            minAllowedQualityIndex = Math.max(minAllowedQualityIndex, prevIndex + 1);
+          }
           upStreak = 0;
-          perfCooldownUntil = now + 900;
+          perfCooldownUntil = now + 1200;
           applyRenderScale();
-        } else if (fps >= 55 && qualityIndex > 0) {
+        } else if (fps >= 58 && qualityIndex > minAllowedQualityIndex) {
           upStreak += 1;
-          if (upStreak >= 4) {
+          if (upStreak >= 8) {
             qualityIndex -= 1;
             upStreak = 0;
-            perfCooldownUntil = now + 1000;
+            perfCooldownUntil = now + 1500;
             applyRenderScale();
           }
         } else {
