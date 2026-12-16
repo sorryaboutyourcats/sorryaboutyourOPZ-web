@@ -130,6 +130,7 @@ export class HudController {
     this.root.innerHTML = '';
 
     const show169 = this.shouldShowFullscreen169();
+    const inIframe = window.self !== window.top;
 
     // 1. Top-left compact corner pill
     const pill = document.createElement('div');
@@ -144,6 +145,7 @@ export class HudController {
       <button type="button" class="pill-btn" id="hud-toggle-btn" title="Toggle HUD (Tab)">Hide HUD [Tab]</button>
       <button type="button" class="pill-btn" id="pill-fullscreen-btn" title="Toggle Fullscreen">Fullscreen</button>
       <button type="button" class="pill-btn" id="pill-fullscreen-169-btn" title="Fullscreen constrained to 16:9 with black sidebars" style="${show169 ? '' : 'display:none'}">Fullscreen (16:9)</button>
+      ${inIframe ? '<button type="button" class="pill-btn" id="pill-expand-btn" title="Open full-window standalone view">Expand ↗</button>' : ''}
     `;
     this.root.appendChild(pill);
     this.pillEl = pill;
@@ -154,6 +156,9 @@ export class HudController {
     pill.querySelector('#pill-fullscreen-btn')!.addEventListener('click', () => this.callbacks.onToggleFullscreen());
     const pillFs169Btn = pill.querySelector('#pill-fullscreen-169-btn') as HTMLButtonElement;
     pillFs169Btn.addEventListener('click', () => this.callbacks.onToggleFullscreen169());
+    pill.querySelector('#pill-expand-btn')?.addEventListener('click', () => {
+      window.open('https://sorryaboutyourcats.github.io/sorryaboutyourOPZ-web/', '_blank', 'noopener');
+    });
     pill.addEventListener('pointerenter', () => {
       this.pointerHoveringPill = true;
       this.revealPillTemporarily();
@@ -273,6 +278,19 @@ export class HudController {
     window.addEventListener('resize', syncFs169);
     document.addEventListener('fullscreenchange', syncFs169);
 
+    if (inIframe) {
+      const expandBtn = document.createElement('button');
+      expandBtn.type = 'button';
+      expandBtn.className = 'deck-btn';
+      expandBtn.id = 'expand-btn';
+      expandBtn.textContent = 'Expand ↗';
+      expandBtn.title = 'Open full-window standalone view';
+      expandBtn.addEventListener('click', () => {
+        window.open('https://sorryaboutyourcats.github.io/sorryaboutyourOPZ-web/', '_blank', 'noopener');
+      });
+      rightGroup.appendChild(expandBtn);
+    }
+
     this.vrBtn = document.createElement('button');
     this.vrBtn.type = 'button';
     this.vrBtn.className = 'deck-btn accent-mint';
@@ -288,6 +306,7 @@ export class HudController {
     this.arBtn.id = 'webxr-ar-btn';
     this.arBtn.textContent = 'AR N/A';
     this.arBtn.disabled = true;
+    this.arBtn.style.display = 'none';
     this.arBtn.addEventListener('click', () => void this.xrRig.toggleAR());
     rightGroup.appendChild(this.arBtn);
 
@@ -298,6 +317,7 @@ export class HudController {
     this.xrModeBtn.textContent = 'XR: 3D';
     this.xrModeBtn.title = 'Switch WebXR view between Native 3D stereo and curved Cinema Screen';
     this.xrModeBtn.disabled = true;
+    this.xrModeBtn.style.display = 'none';
     this.xrModeBtn.addEventListener('click', () => this.xrRig.togglePreferCinemaScreen());
     rightGroup.appendChild(this.xrModeBtn);
 

@@ -54,6 +54,12 @@ function bootstrap(): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.xr.enabled = true;
+  const xrGl = renderer.getContext() as WebGL2RenderingContext & {
+    makeXRCompatible?: () => Promise<void>;
+  };
+  if (typeof xrGl.makeXRCompatible === 'function') {
+    void xrGl.makeXRCompatible().catch(() => {});
+  }
 
   const midiBus = new OpzMidiBus();
   const fxState = new FxState(midiBus);
@@ -194,6 +200,7 @@ function bootstrap(): void {
   }
 
   function applyRenderScale(): void {
+    if (renderer.xr.isPresenting) return;
     const { w, h } = getStageCssSize();
     if (fullscreen169Mode && document.fullscreenElement) {
       canvas.style.width = `${w}px`;
@@ -210,9 +217,7 @@ function bootstrap(): void {
     renderWidth = Math.max(320, Math.floor(w * effectiveDpr));
     renderHeight = Math.max(180, Math.floor(h * effectiveDpr));
     canvas.dataset.qualityScale = scale.toFixed(2);
-    if (!renderer.xr.isPresenting) {
-      pipeline.resize(renderWidth, renderHeight);
-    }
+    pipeline.resize(renderWidth, renderHeight);
     activeScene.setQualityScale?.(scale);
     activeScene.onResize(w, h);
   }

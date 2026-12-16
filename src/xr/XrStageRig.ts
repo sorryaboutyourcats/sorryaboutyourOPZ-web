@@ -168,17 +168,14 @@ export class XrStageRig {
       return;
     }
 
-    const [vrOk, arOk] = await Promise.all([
-      navigator.xr.isSessionSupported('immersive-vr').catch(() => false),
-      navigator.xr.isSessionSupported('immersive-ar').catch(() => false),
-    ]);
+    const vrOk = await navigator.xr.isSessionSupported('immersive-vr').catch(() => false);
     this.vrSupported = vrOk;
-    this.arSupported = arOk;
+    this.arSupported = false;
     this.notify();
   }
 
   isSupported(): boolean {
-    return this.vrSupported || this.arSupported;
+    return this.vrSupported;
   }
 
   isPresenting(): boolean {
@@ -219,9 +216,7 @@ export class XrStageRig {
   async toggleAR(): Promise<void> {
     if (this.activeMode === 'ar') {
       await this.endSession();
-      return;
     }
-    await this.startSession('ar');
   }
 
   async toggleXR(): Promise<void> {
@@ -229,7 +224,9 @@ export class XrStageRig {
       await this.endSession();
       return;
     }
-    await this.startSession(this.vrSupported ? 'vr' : 'ar');
+    if (this.vrSupported) {
+      await this.startSession('vr');
+    }
   }
 
   async endSession(): Promise<void> {
@@ -241,7 +238,7 @@ export class XrStageRig {
   private async startSession(mode: 'vr' | 'ar'): Promise<void> {
     if (this.sessionStarting || !navigator.xr) return;
     if (mode === 'vr' && !this.vrSupported) return;
-    if (mode === 'ar' && !this.arSupported) return;
+    if (mode === 'ar') return;
 
     this.sessionStarting = true;
     try {
@@ -249,14 +246,16 @@ export class XrStageRig {
         await this.activeSession.end().catch(() => {});
       }
 
-      const sessionType: XRSessionMode = mode === 'ar' ? 'immersive-ar' : 'immersive-vr';
-      const optionalFeatures =
-        mode === 'ar'
-          ? ['local-floor', 'bounded-floor', 'hand-tracking', 'hit-test', 'layers']
-          : ['local-floor', 'bounded-floor', 'hand-tracking', 'layers'];
+      const gl = this.renderer.getContext() as WebGL2RenderingContext & {
+        makeXRCompatible?: () => Promise<void>;
+      };
+      if (typeof gl.makeXRCompatible === 'function') {
+        await gl.makeXRCompatible().catch(() => {});
+      }
 
-      const session = await navigator.xr.requestSession(sessionType, {
-        optionalFeatures,
+      this.renderer.xr.setReferenceSpaceType('local-floor');
+      const session = await navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
       });
 
       this.activeSession = session;
@@ -274,7 +273,18 @@ export class XrStageRig {
         }
       });
 
-      await this.renderer.xr.setSession(session);
+      try {
+        await this.renderer.xr.setSession(session);
+      } catch {
+        this.renderer.xr.setReferenceSpaceType('local');
+        await this.renderer.xr.setSession(session);
+      }
+      this.notify();
+    } catch (err) {
+      console.warn('WebXR VR session failed to start:', err);
+      this.activeSession = null;
+      this.activeMode = 'none';
+      this.applyVisualMode('none');
       this.notify();
     } finally {
       this.sessionStarting = false;
