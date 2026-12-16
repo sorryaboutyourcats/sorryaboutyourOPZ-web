@@ -74,6 +74,13 @@ html.xr-ar-active #stage-canvas {
   font-size: 12px;
   letter-spacing: 0.02em;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  opacity: 1;
+  transition: opacity 400ms ease;
+}
+
+.hud-pill.faded {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .hud-brand {

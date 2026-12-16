@@ -165,7 +165,7 @@ export class MarioScene implements VisualizerScene {
   private characters: CharacterInstance[] = [];
 
   constructor() {
-    this.scene.background = new THREE.Color(0.19, 0.3, 0.47);
+    this.scene.background = new THREE.Color(0x000000);
     this.camera = new THREE.OrthographicCamera(-8.89, 8.89, 5, -5, 0.1, 100);
     this.camera.position.set(0, 0, 10);
     this.camera.lookAt(0, 0, 0);

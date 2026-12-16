@@ -51,9 +51,14 @@ export class HudController {
   private latchMode = false;
   private collapsed = false;
 
+  private pillEl!: HTMLElement;
   private midiLedEl!: HTMLElement;
   private pillModeEl!: HTMLElement;
   private hudToggleBtn!: HTMLButtonElement;
+  private musicPlaying = false;
+  private pointerHoveringPill = false;
+  private pillIdleTimer = 0;
+  private musicIdleTimer = 0;
   private modeToastEl!: HTMLElement;
   private deckEl!: HTMLElement;
   private midiSelectEl!: HTMLSelectElement;
@@ -126,11 +131,20 @@ export class HudController {
       <button type="button" class="pill-btn" id="pill-fullscreen-btn" title="Toggle Fullscreen">Fullscreen</button>
     `;
     this.root.appendChild(pill);
+    this.pillEl = pill;
     this.midiLedEl = pill.querySelector('#hud-midi-led')!;
     this.pillModeEl = pill.querySelector('#hud-pill-mode')!;
     this.hudToggleBtn = pill.querySelector('#hud-toggle-btn')!;
     this.hudToggleBtn.addEventListener('click', () => this.toggleCollapsed());
     pill.querySelector('#pill-fullscreen-btn')!.addEventListener('click', () => this.callbacks.onToggleFullscreen());
+    pill.addEventListener('pointerenter', () => {
+      this.pointerHoveringPill = true;
+      this.revealPillTemporarily();
+    });
+    pill.addEventListener('pointerleave', () => {
+      this.pointerHoveringPill = false;
+      this.schedulePillFade(1200);
+    });
 
     // 2. Top-right mode toast
     this.modeToastEl = document.createElement('div');
@@ -523,6 +537,18 @@ export class HudController {
 
     this.midiBus.onNote((ev) => this.handleMidiNoteForUI(ev));
 
+    this.midiBus.onClock((ev) => {
+      if (ev.type === 'start' || ev.type === 'continue') {
+        this.setMusicPlaying(true);
+      } else if (ev.type === 'clock') {
+        this.onMusicalActivity();
+      } else if (ev.type === 'stop') {
+        if (!this.demo.isPlaying()) {
+          this.setMusicPlaying(false);
+        }
+      }
+    });
+
     this.fxState.onChange(() => this.syncFxPadHighlights());
 
     this.demo.onChange((playing) => {
@@ -530,7 +556,13 @@ export class HudController {
       this.demoBtn.innerHTML = playing
         ? `<span class="key-badge">Space</span><span>Stop Demo</span>`
         : `<span class="key-badge">Space</span><span>Demo Groove</span>`;
+      this.setMusicPlaying(playing);
     });
+
+    const onPointerActivity = (): void => this.revealPillTemporarily();
+    window.addEventListener('pointermove', onPointerActivity, { passive: true });
+    window.addEventListener('mousemove', onPointerActivity, { passive: true });
+    window.addEventListener('pointerdown', onPointerActivity, { passive: true });
 
     this.webcamScene.onStatusChange(() => {
       const st = this.webcamScene.getStatus();
@@ -634,8 +666,53 @@ export class HudController {
     this.midiLedEl.classList.toggle('opz', hasOpz);
   }
 
+  private setMusicPlaying(playing: boolean): void {
+    this.musicPlaying = playing;
+    if (playing) {
+      this.schedulePillFade(250);
+    } else {
+      window.clearTimeout(this.pillIdleTimer);
+      this.pillEl.classList.remove('faded');
+    }
+  }
+
+  private onMusicalActivity(): void {
+    const wasPlaying = this.musicPlaying;
+    this.musicPlaying = true;
+    if (!wasPlaying) {
+      this.schedulePillFade(250);
+    }
+    window.clearTimeout(this.musicIdleTimer);
+    this.musicIdleTimer = window.setTimeout(() => {
+      if (!this.demo.isPlaying()) {
+        this.setMusicPlaying(false);
+      }
+    }, 2600);
+  }
+
+  private revealPillTemporarily(): void {
+    this.pillEl.classList.remove('faded');
+    window.clearTimeout(this.pillIdleTimer);
+    if (this.musicPlaying) {
+      this.schedulePillFade(2000);
+    }
+  }
+
+  private schedulePillFade(delayMs: number): void {
+    window.clearTimeout(this.pillIdleTimer);
+    if (!this.musicPlaying || this.pointerHoveringPill) return;
+    this.pillIdleTimer = window.setTimeout(() => {
+      if (this.musicPlaying && !this.pointerHoveringPill) {
+        this.pillEl.classList.add('faded');
+      }
+    }, delayMs);
+  }
+
   private handleMidiNoteForUI(ev: MidiNoteEvent): void {
     if (ev.type === 'noteon') {
+      if ((ev.source === 'hardware' || ev.source === 'demo') && ev.channel >= 1 && ev.channel <= 8) {
+        this.onMusicalActivity();
+      }
       this.midiLedEl.classList.add('pulse');
       window.clearTimeout(this.ledPulseTimer);
       this.ledPulseTimer = window.setTimeout(() => {

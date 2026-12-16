@@ -255,7 +255,7 @@ export class KiraPolygraphScene implements VisualizerScene {
     const safeW = Math.max(1, width);
     const safeH = Math.max(1, height);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const maxDim = 1600;
+    const maxDim = 5120;
     const rawW = Math.round(safeW * dpr);
     const rawH = Math.round(safeH * dpr);
     const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
