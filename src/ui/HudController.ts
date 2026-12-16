@@ -115,11 +115,21 @@ export class HudController {
     this.bindSubscriptions();
   }
 
+  private shouldShowFullscreen169(): boolean {
+    const screenAspect = window.screen.width / Math.max(1, window.screen.height);
+    const viewAspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const inIframe = window.self !== window.top;
+    return (
+      inIframe ||
+      Math.abs(screenAspect - 16 / 9) >= 0.06 ||
+      Math.abs(viewAspect - 16 / 9) >= 0.06
+    );
+  }
+
   private renderDOM(): void {
     this.root.innerHTML = '';
 
-    const screenAspect = window.screen.width / Math.max(1, window.screen.height);
-    const isNon169 = Math.abs(screenAspect - 16 / 9) >= 0.06;
+    const show169 = this.shouldShowFullscreen169();
 
     // 1. Top-left compact corner pill
     const pill = document.createElement('div');
@@ -133,7 +143,7 @@ export class HudController {
       <span class="pill-mode-label" id="hud-pill-mode">1 · Mario & Friends</span>
       <button type="button" class="pill-btn" id="hud-toggle-btn" title="Toggle HUD (Tab)">Hide HUD [Tab]</button>
       <button type="button" class="pill-btn" id="pill-fullscreen-btn" title="Toggle Fullscreen">Fullscreen</button>
-      ${isNon169 ? '<button type="button" class="pill-btn" id="pill-fullscreen-169-btn" title="Fullscreen constrained to 16:9 with black sidebars">Fullscreen (16:9)</button>' : ''}
+      <button type="button" class="pill-btn" id="pill-fullscreen-169-btn" title="Fullscreen constrained to 16:9 with black sidebars" style="${show169 ? '' : 'display:none'}">Fullscreen (16:9)</button>
     `;
     this.root.appendChild(pill);
     this.pillEl = pill;
@@ -142,7 +152,8 @@ export class HudController {
     this.hudToggleBtn = pill.querySelector('#hud-toggle-btn')!;
     this.hudToggleBtn.addEventListener('click', () => this.toggleCollapsed());
     pill.querySelector('#pill-fullscreen-btn')!.addEventListener('click', () => this.callbacks.onToggleFullscreen());
-    pill.querySelector('#pill-fullscreen-169-btn')?.addEventListener('click', () => this.callbacks.onToggleFullscreen169());
+    const pillFs169Btn = pill.querySelector('#pill-fullscreen-169-btn') as HTMLButtonElement;
+    pillFs169Btn.addEventListener('click', () => this.callbacks.onToggleFullscreen169());
     pill.addEventListener('pointerenter', () => {
       this.pointerHoveringPill = true;
       this.revealPillTemporarily();
@@ -245,15 +256,22 @@ export class HudController {
     fsBtn.addEventListener('click', () => this.callbacks.onToggleFullscreen());
     rightGroup.appendChild(fsBtn);
 
-    if (isNon169) {
-      const fs169Btn = document.createElement('button');
-      fs169Btn.type = 'button';
-      fs169Btn.className = 'deck-btn';
-      fs169Btn.id = 'fullscreen-169-btn';
-      fs169Btn.textContent = 'Fullscreen (16:9)';
-      fs169Btn.addEventListener('click', () => this.callbacks.onToggleFullscreen169());
-      rightGroup.appendChild(fs169Btn);
-    }
+    const fs169Btn = document.createElement('button');
+    fs169Btn.type = 'button';
+    fs169Btn.className = 'deck-btn';
+    fs169Btn.id = 'fullscreen-169-btn';
+    fs169Btn.textContent = 'Fullscreen (16:9)';
+    fs169Btn.style.display = show169 ? '' : 'none';
+    fs169Btn.addEventListener('click', () => this.callbacks.onToggleFullscreen169());
+    rightGroup.appendChild(fs169Btn);
+
+    const syncFs169 = (): void => {
+      const display = this.shouldShowFullscreen169() ? '' : 'none';
+      pillFs169Btn.style.display = display;
+      fs169Btn.style.display = display;
+    };
+    window.addEventListener('resize', syncFs169);
+    document.addEventListener('fullscreenchange', syncFs169);
 
     this.vrBtn = document.createElement('button');
     this.vrBtn.type = 'button';
