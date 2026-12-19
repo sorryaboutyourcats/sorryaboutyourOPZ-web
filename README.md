@@ -8,6 +8,8 @@ Everything runs 100% client-side in the browser (WebGL2 post-processing shaders,
 
 Use a Web MIDI-capable browser (**Brave**, **Chrome**, or **Edge**) with your OP-Z connected over USB (or test immediately with the built-in **Demo Groove** and virtual pads):
 
+(Play it here too: https://sorryaboutyourcats.itch.io/sorryaboutyouropz-web)
+
 ```bash
 npm install
 npm run dev
