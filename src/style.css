@@ -1349,5 +1349,57 @@ html.xr-ar-active #stage-canvas {
   padding: 4px 6px;
 }
 
+.video-undo-btn,
+.video-redo-btn {
+  padding: 4px 6px;
+}
+
+/* Right-click "All Clips" batch edit mode */
+.video-mini-btn.all-clips-mode {
+  border-color: var(--opz-amber);
+  box-shadow: 0 0 0 1px rgba(245, 166, 35, 0.5);
+  gap: 3px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.video-mini-btn.all-clips-mode::after {
+  content: 'ALL';
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--opz-amber);
+  color: #14110b;
+  line-height: 1;
+}
+
+.video-field.all-clips-mode .video-field-label {
+  color: var(--opz-amber);
+  align-items: center;
+}
+
+.video-field.all-clips-mode .video-field-label::after {
+  content: 'ALL';
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--opz-amber);
+  color: #14110b;
+  line-height: 1;
+  margin-left: auto;
+}
+
+.video-field.all-clips-mode .video-select {
+  border-color: var(--opz-amber);
+}
+
+.video-field.all-clips-mode .video-range {
+  accent-color: var(--opz-amber);
+}
+
 
 

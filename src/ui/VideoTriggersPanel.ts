@@ -1,5 +1,6 @@
 import { OPZ_SILENT_TRACK_MAP, OPZ_TRACK_MAP } from '../midi/opzMapping';
 import type {
+  LoopUndoSnapshot,
   VideoLoopFitMode,
   VideoLoopItemConfig,
   VideoLoopScene,
@@ -22,6 +23,7 @@ import {
   type VideoPlayMode,
   type VideoSliceConfig,
   type VideoTriggerEngine,
+  type VideoUndoSnapshot,
 } from '../video/VideoTriggerEngine';
 
 type DrawerTab = 'triggers' | 'loops';
@@ -44,22 +46,30 @@ interface SliceDomRefs {
   collapseBtn: HTMLButtonElement;
   summaryEl: HTMLElement;
   labelInput: HTMLInputElement;
+  chField: HTMLElement;
   channelSelect: HTMLSelectElement;
   noteSelect: HTMLSelectElement;
   learnBtn: HTMLButtonElement;
   inInput: HTMLInputElement;
   outInput: HTMLInputElement;
+  modeField: HTMLElement;
   modeSelect: HTMLSelectElement;
+  syncField: HTMLElement;
   syncSelect: HTMLSelectElement;
+  speedField: HTMLElement;
   speedSlider: HTMLInputElement;
   speedVal: HTMLElement;
   muteBtn: HTMLButtonElement;
   monoBtn: HTMLButtonElement;
+  volField: HTMLElement;
   volSlider: HTMLInputElement;
   volVal: HTMLElement;
+  opacityField: HTMLElement;
   opacitySlider: HTMLInputElement;
   opacityVal: HTMLElement;
+  blendField: HTMLElement;
   blendSelect: HTMLSelectElement;
+  fitField: HTMLElement;
   fitSelect: HTMLSelectElement;
 }
 
@@ -74,9 +84,13 @@ interface LoopDomRefs {
   downBtn: HTMLButtonElement;
   inInput: HTMLInputElement;
   outInput: HTMLInputElement;
+  styleField: HTMLElement;
   styleSelect: HTMLSelectElement;
+  sweepField: HTMLElement;
   sweepSelect: HTMLSelectElement;
+  holdField: HTMLElement;
   holdSelect: HTMLSelectElement;
+  fitField: HTMLElement;
   fitSelect: HTMLSelectElement;
   muteBtn: HTMLButtonElement;
   monoBtn: HTMLButtonElement;
@@ -136,6 +150,8 @@ export class VideoTriggersPanel {
   private readonly curtainEl: HTMLElement;
   private readonly bodyEl: HTMLElement;
   private readonly bpmBadgeEl: HTMLElement;
+  private readonly undoBtn: HTMLButtonElement;
+  private readonly redoBtn: HTMLButtonElement;
   private readonly enableBtn: HTMLButtonElement;
   private readonly stopAllBtn: HTMLButtonElement;
   private readonly tabTriggersBtn: HTMLButtonElement;
@@ -182,6 +198,21 @@ export class VideoTriggersPanel {
   private readonly collapsedLoopIds = new Set<string>();
 
   private readonly openListeners = new Set<(open: boolean) => void>();
+
+  private readonly triggerAllModeKeys = new Set<string>();
+  private readonly loopAllModeKeys = new Set<string>();
+
+  private readonly triggerUndoStack: VideoUndoSnapshot[] = [];
+  private readonly triggerRedoStack: VideoUndoSnapshot[] = [];
+  private readonly triggerBlobArchive = new Map<string, Blob>();
+  private lastTriggerCoalesceKey = '';
+  private lastTriggerCoalesceAt = 0;
+
+  private readonly loopUndoStack: LoopUndoSnapshot[] = [];
+  private readonly loopRedoStack: LoopUndoSnapshot[] = [];
+  private readonly loopBlobArchive = new Map<string, Blob>();
+  private lastLoopCoalesceKey = '';
+  private lastLoopCoalesceAt = 0;
 
   private presets: VideoPresetSummary[] = [];
   private loopPresets: VideoPresetSummary[] = [];
@@ -239,6 +270,24 @@ export class VideoTriggersPanel {
     const actions = document.createElement('div');
     actions.className = 'video-drawer-actions';
 
+    this.undoBtn = document.createElement('button');
+    this.undoBtn.type = 'button';
+    this.undoBtn.className = 'video-mini-btn video-undo-btn';
+    this.undoBtn.id = 'video-undo-btn';
+    this.undoBtn.textContent = '↶ Z';
+    this.undoBtn.title = 'Undo [Z / Ctrl+Z]';
+    this.undoBtn.disabled = true;
+    this.undoBtn.addEventListener('click', () => this.undo());
+
+    this.redoBtn = document.createElement('button');
+    this.redoBtn.type = 'button';
+    this.redoBtn.className = 'video-mini-btn video-redo-btn';
+    this.redoBtn.id = 'video-redo-btn';
+    this.redoBtn.textContent = '↷ Y';
+    this.redoBtn.title = 'Redo [Y / Ctrl+Y]';
+    this.redoBtn.disabled = true;
+    this.redoBtn.addEventListener('click', () => this.redo());
+
     this.enableBtn = document.createElement('button');
     this.enableBtn.type = 'button';
     this.enableBtn.className = 'video-mini-btn active';
@@ -246,6 +295,7 @@ export class VideoTriggersPanel {
     this.enableBtn.textContent = 'On';
     this.enableBtn.title = 'Enable or bypass all video trigger overlays';
     this.enableBtn.addEventListener('click', () => {
+      this.pushTriggerUndo();
       this.engine.setEnabled(!this.engine.getSnapshot().enabled);
     });
 
@@ -265,7 +315,7 @@ export class VideoTriggersPanel {
     closeBtn.title = 'Close Video panel [V]';
     closeBtn.addEventListener('click', () => this.close());
 
-    actions.append(this.enableBtn, this.stopAllBtn, closeBtn);
+    actions.append(this.undoBtn, this.redoBtn, this.enableBtn, this.stopAllBtn, closeBtn);
     header.append(titleGroup, actions);
 
     // Tab bar
@@ -314,6 +364,8 @@ export class VideoTriggersPanel {
         if (selected) this.presetNameInput.value = selected.name;
       },
       onClear: () => {
+        if (this.engine.getSnapshot().sources.length === 0) return;
+        this.pushTriggerUndo();
         this.engine.clearAll();
         this.setPresetStatus('Cleared current session');
       },
@@ -342,11 +394,13 @@ export class VideoTriggersPanel {
     this.fileInputEl.className = 'hidden';
     this.fileInputEl.addEventListener('change', () => {
       if (this.fileInputEl.files && this.fileInputEl.files.length > 0) {
+        this.pushTriggerUndo();
         this.engine.addFiles(this.fileInputEl.files);
         this.fileInputEl.value = '';
       }
     });
     this.bindDropzone(this.dropzoneEl, this.fileInputEl, (files) => {
+      this.pushTriggerUndo();
       const added = this.engine.addFiles(files);
       if (added.length > 0) this.openTab('triggers');
     });
@@ -358,6 +412,7 @@ export class VideoTriggersPanel {
       <ul>
         <li><strong>Drop 1 long video</strong> and click <strong>+ Add Slice</strong> to mark multiple In/Out cue points on different notes.</li>
         <li><strong>Drop multiple short clips</strong> — clips default to <strong>Ch 16 · Motion</strong> (silent visual track, no OP-Z sound), or bind any key/track using <strong>Learn</strong>.</li>
+        <li>Right-click any button/slider for <strong>All Clips</strong> mode · <strong>Z / Y</strong> Undo/Redo.</li>
       </ul>
     `;
 
@@ -427,6 +482,8 @@ export class VideoTriggersPanel {
         if (selected) this.loopPresetNameInput.value = selected.name;
       },
       onClear: () => {
+        if (this.loopScene.getSnapshot().sources.length === 0) return;
+        this.pushLoopUndo();
         this.loopScene.clearAll();
         this.setLoopPresetStatus('Cleared loop sequence');
       },
@@ -455,11 +512,13 @@ export class VideoTriggersPanel {
     this.loopFileInputEl.className = 'hidden';
     this.loopFileInputEl.addEventListener('change', () => {
       if (this.loopFileInputEl.files && this.loopFileInputEl.files.length > 0) {
+        this.pushLoopUndo();
         this.loopScene.addFiles(this.loopFileInputEl.files);
         this.loopFileInputEl.value = '';
       }
     });
     this.bindDropzone(this.loopDropzoneEl, this.loopFileInputEl, (files) => {
+      this.pushLoopUndo();
       const added = this.loopScene.addFiles(files);
       if (added.length > 0) this.openTab('loops');
     });
@@ -472,6 +531,7 @@ export class VideoTriggersPanel {
         <li>Add videos and mark multiple In/Out loop points with <strong>+ Add Loop</strong>.</li>
         <li>Set <strong>Bounce</strong> (beats per forward/back pass) and <strong>Play For</strong> (beats before advancing to the next loop).</li>
         <li>Pressing Play on your OP-Z (or <strong>Space</strong>) locks strictly to <strong>Loop #1 · Beat 0</strong>; Video Triggers still layer cleanly on top.</li>
+        <li>Right-click any button/slider for <strong>All Clips</strong> mode · <strong>Z / Y</strong> Undo/Redo.</li>
       </ul>
     `;
 
@@ -653,12 +713,155 @@ export class VideoTriggersPanel {
           (this.openState && this.activeTab === 'loops') ||
           (!this.openState && this.getActiveModeId?.() === 'videoloops');
         if (dropToLoops) {
+          this.pushLoopUndo();
           const added = this.loopScene.addFiles(e.dataTransfer.files);
           if (added.length > 0) this.openTab('loops');
         } else {
+          this.pushTriggerUndo();
           const added = this.engine.addFiles(e.dataTransfer.files);
           if (added.length > 0) this.openTab('triggers');
         }
+      }
+    });
+  }
+
+  // ---- Undo / Redo & All-Clips Mode Helpers ----
+
+  private pushTriggerUndo(coalesceKey?: string): void {
+    const now = performance.now();
+    if (
+      coalesceKey &&
+      coalesceKey === this.lastTriggerCoalesceKey &&
+      now - this.lastTriggerCoalesceAt < 800
+    ) {
+      this.lastTriggerCoalesceAt = now;
+      return;
+    }
+    const { snapshot, blobs } = this.engine.exportUndoState();
+    for (const [k, b] of blobs.entries()) {
+      this.triggerBlobArchive.set(k, b);
+    }
+    this.triggerUndoStack.push(snapshot);
+    if (this.triggerUndoStack.length > 40) {
+      this.triggerUndoStack.shift();
+    }
+    this.triggerRedoStack.length = 0;
+    this.lastTriggerCoalesceKey = coalesceKey ?? '';
+    this.lastTriggerCoalesceAt = coalesceKey ? now : 0;
+    this.syncUndoRedoButtons();
+  }
+
+  private pushLoopUndo(coalesceKey?: string): void {
+    const now = performance.now();
+    if (
+      coalesceKey &&
+      coalesceKey === this.lastLoopCoalesceKey &&
+      now - this.lastLoopCoalesceAt < 800
+    ) {
+      this.lastLoopCoalesceAt = now;
+      return;
+    }
+    const { snapshot, blobs } = this.loopScene.exportUndoState();
+    for (const [k, b] of blobs.entries()) {
+      this.loopBlobArchive.set(k, b);
+    }
+    this.loopUndoStack.push(snapshot);
+    if (this.loopUndoStack.length > 40) {
+      this.loopUndoStack.shift();
+    }
+    this.loopRedoStack.length = 0;
+    this.lastLoopCoalesceKey = coalesceKey ?? '';
+    this.lastLoopCoalesceAt = coalesceKey ? now : 0;
+    this.syncUndoRedoButtons();
+  }
+
+  private syncUndoRedoButtons(): void {
+    const undoStack = this.activeTab === 'loops' ? this.loopUndoStack : this.triggerUndoStack;
+    const redoStack = this.activeTab === 'loops' ? this.loopRedoStack : this.triggerRedoStack;
+    this.undoBtn.disabled = undoStack.length === 0;
+    this.redoBtn.disabled = redoStack.length === 0;
+  }
+
+  undo(): void {
+    if (this.activeTab === 'loops') {
+      const prev = this.loopUndoStack.pop();
+      if (!prev) return;
+      const { snapshot: curr, blobs } = this.loopScene.exportUndoState();
+      for (const [k, b] of blobs.entries()) this.loopBlobArchive.set(k, b);
+      this.loopRedoStack.push(curr);
+      this.lastLoopCoalesceKey = '';
+      this.lastLoopCoalesceAt = 0;
+      this.loopScene.applyUndoState(prev, this.loopBlobArchive);
+      this.setLoopPresetStatus('Undid last change');
+    } else {
+      const prev = this.triggerUndoStack.pop();
+      if (!prev) return;
+      const { snapshot: curr, blobs } = this.engine.exportUndoState();
+      for (const [k, b] of blobs.entries()) this.triggerBlobArchive.set(k, b);
+      this.triggerRedoStack.push(curr);
+      this.lastTriggerCoalesceKey = '';
+      this.lastTriggerCoalesceAt = 0;
+      this.engine.applyUndoState(prev, this.triggerBlobArchive);
+      this.setPresetStatus('Undid last change');
+    }
+    this.syncUndoRedoButtons();
+  }
+
+  redo(): void {
+    if (this.activeTab === 'loops') {
+      const next = this.loopRedoStack.pop();
+      if (!next) return;
+      const { snapshot: curr, blobs } = this.loopScene.exportUndoState();
+      for (const [k, b] of blobs.entries()) this.loopBlobArchive.set(k, b);
+      this.loopUndoStack.push(curr);
+      this.lastLoopCoalesceKey = '';
+      this.lastLoopCoalesceAt = 0;
+      this.loopScene.applyUndoState(next, this.loopBlobArchive);
+      this.setLoopPresetStatus('Redid change');
+    } else {
+      const next = this.triggerRedoStack.pop();
+      if (!next) return;
+      const { snapshot: curr, blobs } = this.engine.exportUndoState();
+      for (const [k, b] of blobs.entries()) this.triggerBlobArchive.set(k, b);
+      this.triggerUndoStack.push(curr);
+      this.lastTriggerCoalesceKey = '';
+      this.lastTriggerCoalesceAt = 0;
+      this.engine.applyUndoState(next, this.triggerBlobArchive);
+      this.setPresetStatus('Redid change');
+    }
+    this.syncUndoRedoButtons();
+  }
+
+  private bindAllClipsToggle(
+    el: HTMLElement,
+    tab: DrawerTab,
+    key: string,
+    humanName: string,
+  ): void {
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const set = tab === 'loops' ? this.loopAllModeKeys : this.triggerAllModeKeys;
+      const nowOn = !set.has(key);
+      if (nowOn) set.add(key);
+      else set.delete(key);
+
+      if (tab === 'loops') {
+        const snap = this.loopScene.getSnapshot();
+        this.syncLoopsFromScene(snap);
+        this.setLoopPresetStatus(
+          nowOn
+            ? `ALL CLIPS mode ON for ${humanName} — changes apply to all ${snap.items.length} loops (right-click again to exit)`
+            : `ALL CLIPS mode OFF for ${humanName}`,
+        );
+      } else {
+        const snap = this.engine.getSnapshot();
+        this.syncTriggersFromEngine(snap);
+        this.setPresetStatus(
+          nowOn
+            ? `ALL CLIPS mode ON for ${humanName} — changes apply to all ${snap.slices.length} clips (right-click again to exit)`
+            : `ALL CLIPS mode OFF for ${humanName}`,
+        );
       }
     });
   }
@@ -687,6 +890,7 @@ export class VideoTriggersPanel {
     this.loopsPaneEl.classList.toggle('hidden', !isLoops);
     this.enableBtn.classList.toggle('hidden', isLoops);
     this.stopAllBtn.classList.toggle('hidden', isLoops);
+    this.syncUndoRedoButtons();
     this.syncTransportPoll();
   }
 
@@ -941,6 +1145,7 @@ export class VideoTriggersPanel {
       }
       this.isRestoringTriggers = true;
       try {
+        this.pushTriggerUndo();
         this.engine.restoreState(loaded.state);
         this.lastTriggerFingerprint = triggerConfigFingerprint(this.engine.getSnapshot());
       } finally {
@@ -1022,6 +1227,7 @@ export class VideoTriggersPanel {
       }
       this.isRestoringLoops = true;
       try {
+        this.pushLoopUndo();
         this.loopScene.restoreState(loaded.state);
         this.lastLoopFingerprint = loopConfigFingerprint(this.loopScene.getSnapshot());
       } finally {
@@ -1406,13 +1612,17 @@ export class VideoTriggersPanel {
           addTitle: 'Add another Start/End cue slice from this same video',
           removeTitle: 'Remove this video source and all its slices',
           onAdd: () => {
+            this.pushTriggerUndo();
             const created = this.engine.addSlice(source.id);
             if (created) {
               this.selectedSliceBySource.set(source.id, created.id);
               this.syncTriggersFromEngine(this.engine.getSnapshot());
             }
           },
-          onRemove: () => this.engine.removeSource(source.id),
+          onRemove: () => {
+            this.pushTriggerUndo();
+            this.engine.removeSource(source.id);
+          },
           onToggleShrinkAll: () => {
             const ids = this.engine
               .getSnapshot()
@@ -1427,11 +1637,17 @@ export class VideoTriggersPanel {
           },
           onSetIn: (t) => {
             const selId = this.selectedSliceBySource.get(source.id);
-            if (selId) this.engine.updateSlice(selId, { startTime: t });
+            if (selId) {
+              this.pushTriggerUndo(`set-in:${selId}`);
+              this.engine.updateSlice(selId, { startTime: t });
+            }
           },
           onSetOut: (t) => {
             const selId = this.selectedSliceBySource.get(source.id);
-            if (selId) this.engine.updateSlice(selId, { endTime: t });
+            if (selId) {
+              this.pushTriggerUndo(`set-out:${selId}`);
+              this.engine.updateSlice(selId, { endTime: t });
+            }
           },
           onAutoSplit: (btn, gapSelect, hintEl, minGapSec) => {
             void (async () => {
@@ -1462,6 +1678,8 @@ export class VideoTriggersPanel {
                   this.setPresetStatus(msg);
                   return;
                 }
+
+                this.pushTriggerUndo();
 
                 if (segments.length === 1) {
                   const existing = snapNow.slices.filter((sl) => sl.sourceId === source.id);
@@ -1604,6 +1822,17 @@ export class VideoTriggersPanel {
 
       if (activeEl !== refs.blendSelect) refs.blendSelect.value = slice.blendMode;
       if (activeEl !== refs.fitSelect) refs.fitSelect.value = slice.fitMode;
+
+      refs.chField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('channel'));
+      refs.modeField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('playMode'));
+      refs.syncField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('syncBeats'));
+      refs.speedField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('speed'));
+      refs.volField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('volume'));
+      refs.opacityField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('opacity'));
+      refs.muteBtn.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('muted'));
+      refs.monoBtn.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('forceMono'));
+      refs.blendField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('blendMode'));
+      refs.fitField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('fitMode'));
     }
 
     for (const source of snap.sources) {
@@ -1655,6 +1884,7 @@ export class VideoTriggersPanel {
     labelInput.value = slice.label;
     labelInput.placeholder = 'Cue label';
     labelInput.addEventListener('input', () => {
+      this.pushTriggerUndo(`label:${slice.id}`);
       this.engine.updateSlice(slice.id, { label: labelInput.value });
     });
 
@@ -1684,6 +1914,7 @@ export class VideoTriggersPanel {
     dupBtn.title = 'Duplicate this clip slice';
     dupBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.pushTriggerUndo();
       const created = this.engine.duplicateSlice(slice.id);
       if (created) {
         this.selectedSliceBySource.set(slice.sourceId, created.id);
@@ -1699,6 +1930,7 @@ export class VideoTriggersPanel {
     delBtn.title = 'Remove this slice';
     delBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.pushTriggerUndo();
       this.engine.removeSlice(slice.id);
     });
 
@@ -1712,6 +1944,7 @@ export class VideoTriggersPanel {
 
     const chField = document.createElement('label');
     chField.className = 'video-field';
+    chField.title = 'MIDI track channel · Right-click for All Clips mode';
     chField.innerHTML = `<span class="video-field-label">Channel</span>`;
     const channelSelect = document.createElement('select');
     channelSelect.className = 'video-select';
@@ -1728,8 +1961,15 @@ export class VideoTriggersPanel {
       ).join('') +
       `</optgroup>`;
     channelSelect.addEventListener('change', () => {
-      this.engine.updateSlice(slice.id, { channel: Number(channelSelect.value) });
+      const channel = Number(channelSelect.value);
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('channel')) {
+        this.engine.updateAllSlices({ channel });
+      } else {
+        this.engine.updateSlice(slice.id, { channel });
+      }
     });
+    this.bindAllClipsToggle(chField, 'triggers', 'channel', 'Channel');
     chField.appendChild(channelSelect);
 
     const noteField = document.createElement('label');
@@ -1743,6 +1983,7 @@ export class VideoTriggersPanel {
     }
     noteSelect.innerHTML = noteOpts.join('');
     noteSelect.addEventListener('change', () => {
+      this.pushTriggerUndo();
       this.engine.updateSlice(slice.id, {
         note: noteSelect.value === '' ? null : Number(noteSelect.value),
       });
@@ -1774,7 +2015,10 @@ export class VideoTriggersPanel {
     inInput.step = '0.05';
     inInput.addEventListener('change', () => {
       const val = Number(inInput.value);
-      if (Number.isFinite(val)) this.engine.updateSlice(slice.id, { startTime: val });
+      if (Number.isFinite(val)) {
+        this.pushTriggerUndo();
+        this.engine.updateSlice(slice.id, { startTime: val });
+      }
     });
     inField.appendChild(inInput);
 
@@ -1788,7 +2032,10 @@ export class VideoTriggersPanel {
     outInput.step = '0.05';
     outInput.addEventListener('change', () => {
       const val = Number(outInput.value);
-      if (Number.isFinite(val)) this.engine.updateSlice(slice.id, { endTime: val });
+      if (Number.isFinite(val)) {
+        this.pushTriggerUndo();
+        this.engine.updateSlice(slice.id, { endTime: val });
+      }
     });
     outField.appendChild(outInput);
     trimRow.append(inField, outField);
@@ -1798,6 +2045,7 @@ export class VideoTriggersPanel {
 
     const modeField = document.createElement('label');
     modeField.className = 'video-field';
+    modeField.title = 'Playback mode · Right-click for All Clips mode';
     modeField.innerHTML = `<span class="video-field-label">Mode</span>`;
     const modeSelect = document.createElement('select');
     modeSelect.className = 'video-select';
@@ -1810,12 +2058,20 @@ export class VideoTriggersPanel {
       <option value="boomerang-gate">Boomerang (Hold)</option>
     `;
     modeSelect.addEventListener('change', () => {
-      this.engine.updateSlice(slice.id, { playMode: modeSelect.value as VideoPlayMode });
+      const playMode = modeSelect.value as VideoPlayMode;
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('playMode')) {
+        this.engine.updateAllSlices({ playMode });
+      } else {
+        this.engine.updateSlice(slice.id, { playMode });
+      }
     });
+    this.bindAllClipsToggle(modeField, 'triggers', 'playMode', 'Mode');
     modeField.appendChild(modeSelect);
 
     const syncField = document.createElement('label');
     syncField.className = 'video-field';
+    syncField.title = 'Beat sync length · Right-click for All Clips mode';
     syncField.innerHTML = `<span class="video-field-label">Beat Sync</span>`;
     const syncSelect = document.createElement('select');
     syncSelect.className = 'video-select';
@@ -1829,12 +2085,20 @@ export class VideoTriggersPanel {
       <option value="8">8 Beats</option>
     `;
     syncSelect.addEventListener('change', () => {
-      this.engine.updateSlice(slice.id, { syncBeats: Number(syncSelect.value) });
+      const syncBeats = Number(syncSelect.value);
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('syncBeats')) {
+        this.engine.updateAllSlices({ syncBeats });
+      } else {
+        this.engine.updateSlice(slice.id, { syncBeats });
+      }
     });
+    this.bindAllClipsToggle(syncField, 'triggers', 'syncBeats', 'Beat Sync');
     syncField.appendChild(syncSelect);
 
     const speedField = document.createElement('label');
     speedField.className = 'video-field';
+    speedField.title = 'Playback speed · Right-click for All Clips mode';
     const speedLabel = document.createElement('span');
     speedLabel.className = 'video-field-label';
     const speedVal = document.createElement('span');
@@ -1847,8 +2111,16 @@ export class VideoTriggersPanel {
     speedSlider.max = '4';
     speedSlider.step = '0.05';
     speedSlider.addEventListener('input', () => {
-      this.engine.updateSlice(slice.id, { speed: Number(speedSlider.value) });
+      const speed = Number(speedSlider.value);
+      const isAll = this.triggerAllModeKeys.has('speed');
+      this.pushTriggerUndo(isAll ? 'all:speed' : `speed:${slice.id}`);
+      if (isAll) {
+        this.engine.updateAllSlices({ speed });
+      } else {
+        this.engine.updateSlice(slice.id, { speed });
+      }
     });
+    this.bindAllClipsToggle(speedField, 'triggers', 'speed', 'Speed');
     speedField.append(speedLabel, speedSlider);
     playRow.append(modeField, syncField, speedField);
 
@@ -1857,6 +2129,7 @@ export class VideoTriggersPanel {
 
     const volField = document.createElement('label');
     volField.className = 'video-field';
+    volField.title = 'Clip audio volume · Right-click for All Clips mode';
     const volLabel = document.createElement('span');
     volLabel.className = 'video-field-label';
     const volVal = document.createElement('span');
@@ -1869,12 +2142,21 @@ export class VideoTriggersPanel {
     volSlider.max = '100';
     volSlider.step = '1';
     volSlider.addEventListener('input', () => {
-      this.engine.updateSlice(slice.id, { volume: Number(volSlider.value) / 100 });
+      const volume = Number(volSlider.value) / 100;
+      const isAll = this.triggerAllModeKeys.has('volume');
+      this.pushTriggerUndo(isAll ? 'all:volume' : `volume:${slice.id}`);
+      if (isAll) {
+        this.engine.updateAllSlices({ volume });
+      } else {
+        this.engine.updateSlice(slice.id, { volume });
+      }
     });
+    this.bindAllClipsToggle(volField, 'triggers', 'volume', 'Vol');
     volField.append(volLabel, volSlider);
 
     const opacityField = document.createElement('label');
     opacityField.className = 'video-field';
+    opacityField.title = 'Clip overlay opacity · Right-click for All Clips mode';
     const opacityLabel = document.createElement('span');
     opacityLabel.className = 'video-field-label';
     const opacityVal = document.createElement('span');
@@ -1887,30 +2169,54 @@ export class VideoTriggersPanel {
     opacitySlider.max = '100';
     opacitySlider.step = '1';
     opacitySlider.addEventListener('input', () => {
-      this.engine.updateSlice(slice.id, { opacity: Number(opacitySlider.value) / 100 });
+      const opacity = Number(opacitySlider.value) / 100;
+      const isAll = this.triggerAllModeKeys.has('opacity');
+      this.pushTriggerUndo(isAll ? 'all:opacity' : `opacity:${slice.id}`);
+      if (isAll) {
+        this.engine.updateAllSlices({ opacity });
+      } else {
+        this.engine.updateSlice(slice.id, { opacity });
+      }
     });
+    this.bindAllClipsToggle(opacityField, 'triggers', 'opacity', 'Opacity');
     opacityField.append(opacityLabel, opacitySlider);
 
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
     muteBtn.className = 'video-mini-btn active';
     muteBtn.textContent = '🔊 On';
-    muteBtn.title = 'Toggle clip audio on/off';
+    muteBtn.title = 'Toggle clip audio on/off · Right-click for All Clips mode';
     muteBtn.addEventListener('click', () => {
       const current = this.engine.getSnapshot().slices.find((s) => s.id === slice.id);
-      if (current) this.engine.updateSlice(slice.id, { muted: !current.muted });
+      if (!current) return;
+      const muted = !current.muted;
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('muted')) {
+        this.engine.updateAllSlices({ muted });
+      } else {
+        this.engine.updateSlice(slice.id, { muted });
+      }
     });
+    this.bindAllClipsToggle(muteBtn, 'triggers', 'muted', 'Mute');
 
     const monoBtn = document.createElement('button');
     monoBtn.type = 'button';
     monoBtn.className = 'video-mini-btn video-mono-btn';
     monoBtn.textContent = 'Mono';
     monoBtn.setAttribute('aria-pressed', 'false');
-    monoBtn.title = 'Force audio to mono (sum L+R channels to center)';
+    monoBtn.title = 'Force audio to mono (sum L+R channels to center) · Right-click for All Clips mode';
     monoBtn.addEventListener('click', () => {
       const current = this.engine.getSnapshot().slices.find((s) => s.id === slice.id);
-      if (current) this.engine.updateSlice(slice.id, { forceMono: !current.forceMono });
+      if (!current) return;
+      const forceMono = !current.forceMono;
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('forceMono')) {
+        this.engine.updateAllSlices({ forceMono });
+      } else {
+        this.engine.updateSlice(slice.id, { forceMono });
+      }
     });
+    this.bindAllClipsToggle(monoBtn, 'triggers', 'forceMono', 'Mono');
 
     const audioBtns = document.createElement('div');
     audioBtns.className = 'video-audio-btns';
@@ -1922,6 +2228,7 @@ export class VideoTriggersPanel {
 
     const blendField = document.createElement('label');
     blendField.className = 'video-field';
+    blendField.title = 'Overlay blend mode · Right-click for All Clips mode';
     blendField.innerHTML = `<span class="video-field-label">Blend</span>`;
     const blendSelect = document.createElement('select');
     blendSelect.className = 'video-select';
@@ -1934,12 +2241,20 @@ export class VideoTriggersPanel {
       <option value="multiply">Multiply</option>
     `;
     blendSelect.addEventListener('change', () => {
-      this.engine.updateSlice(slice.id, { blendMode: blendSelect.value as VideoBlendMode });
+      const blendMode = blendSelect.value as VideoBlendMode;
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('blendMode')) {
+        this.engine.updateAllSlices({ blendMode });
+      } else {
+        this.engine.updateSlice(slice.id, { blendMode });
+      }
     });
+    this.bindAllClipsToggle(blendField, 'triggers', 'blendMode', 'Blend');
     blendField.appendChild(blendSelect);
 
     const fitField = document.createElement('label');
     fitField.className = 'video-field';
+    fitField.title = 'Video framing · Right-click for All Clips mode';
     fitField.innerHTML = `<span class="video-field-label">Fit</span>`;
     const fitSelect = document.createElement('select');
     fitSelect.className = 'video-select';
@@ -1949,8 +2264,15 @@ export class VideoTriggersPanel {
       <option value="fill">Fill</option>
     `;
     fitSelect.addEventListener('change', () => {
-      this.engine.updateSlice(slice.id, { fitMode: fitSelect.value as VideoFitMode });
+      const fitMode = fitSelect.value as VideoFitMode;
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('fitMode')) {
+        this.engine.updateAllSlices({ fitMode });
+      } else {
+        this.engine.updateSlice(slice.id, { fitMode });
+      }
     });
+    this.bindAllClipsToggle(fitField, 'triggers', 'fitMode', 'Fit');
     fitField.appendChild(fitSelect);
     styleRow.append(blendField, fitField);
 
@@ -1963,22 +2285,30 @@ export class VideoTriggersPanel {
       collapseBtn,
       summaryEl,
       labelInput,
+      chField,
       channelSelect,
       noteSelect,
       learnBtn,
       inInput,
       outInput,
+      modeField,
       modeSelect,
+      syncField,
       syncSelect,
+      speedField,
       speedSlider,
       speedVal,
       muteBtn,
       monoBtn,
+      volField,
       volSlider,
       volVal,
+      opacityField,
       opacitySlider,
       opacityVal,
+      blendField,
       blendSelect,
+      fitField,
       fitSelect,
     };
   }
@@ -2028,13 +2358,17 @@ export class VideoTriggersPanel {
           addTitle: 'Add another Start/End dance loop from this video',
           removeTitle: 'Remove this loop video source and all its loops',
           onAdd: () => {
+            this.pushLoopUndo();
             const created = this.loopScene.addLoop(source.id);
             if (created) {
               this.selectedLoopBySource.set(source.id, created.id);
               this.syncLoopsFromScene(this.loopScene.getSnapshot());
             }
           },
-          onRemove: () => this.loopScene.removeSource(source.id),
+          onRemove: () => {
+            this.pushLoopUndo();
+            this.loopScene.removeSource(source.id);
+          },
           onToggleShrinkAll: () => {
             const ids = this.loopScene
               .getSnapshot()
@@ -2049,11 +2383,17 @@ export class VideoTriggersPanel {
           },
           onSetIn: (t) => {
             const selId = this.selectedLoopBySource.get(source.id);
-            if (selId) this.loopScene.updateLoop(selId, { startTime: t });
+            if (selId) {
+              this.pushLoopUndo(`set-in:${selId}`);
+              this.loopScene.updateLoop(selId, { startTime: t });
+            }
           },
           onSetOut: (t) => {
             const selId = this.selectedLoopBySource.get(source.id);
-            if (selId) this.loopScene.updateLoop(selId, { endTime: t });
+            if (selId) {
+              this.pushLoopUndo(`set-out:${selId}`);
+              this.loopScene.updateLoop(selId, { endTime: t });
+            }
           },
           onAutoSplit: (btn, gapSelect, hintEl, minGapSec) => {
             void (async () => {
@@ -2084,6 +2424,8 @@ export class VideoTriggersPanel {
                   this.setLoopPresetStatus(msg);
                   return;
                 }
+
+                this.pushLoopUndo();
 
                 if (segments.length === 1) {
                   const existing = snapNow.items.filter((it) => it.sourceId === source.id);
@@ -2210,6 +2552,13 @@ export class VideoTriggersPanel {
       refs.muteBtn.classList.toggle('active', !item.muted);
       refs.monoBtn.classList.toggle('active', item.forceMono);
       refs.monoBtn.setAttribute('aria-pressed', String(item.forceMono));
+
+      refs.styleField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('playStyle'));
+      refs.sweepField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('sweepBeats'));
+      refs.holdField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('holdBeats'));
+      refs.fitField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('fitMode'));
+      refs.muteBtn.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('muted'));
+      refs.monoBtn.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('forceMono'));
     }
 
     for (const source of snap.sources) {
@@ -2269,6 +2618,7 @@ export class VideoTriggersPanel {
     labelInput.value = item.label;
     labelInput.placeholder = 'Loop label';
     labelInput.addEventListener('input', () => {
+      this.pushLoopUndo(`label:${item.id}`);
       this.loopScene.updateLoop(item.id, { label: labelInput.value });
     });
 
@@ -2283,6 +2633,7 @@ export class VideoTriggersPanel {
     upBtn.style.padding = '3px 5px';
     upBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.pushLoopUndo();
       this.loopScene.moveLoop(item.id, -1);
     });
 
@@ -2294,6 +2645,7 @@ export class VideoTriggersPanel {
     downBtn.style.padding = '3px 5px';
     downBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.pushLoopUndo();
       this.loopScene.moveLoop(item.id, 1);
     });
 
@@ -2316,6 +2668,7 @@ export class VideoTriggersPanel {
     dupBtn.style.padding = '3px 5px';
     dupBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.pushLoopUndo();
       const created = this.loopScene.duplicateLoop(item.id);
       if (created) {
         this.selectedLoopBySource.set(item.sourceId, created.id);
@@ -2331,6 +2684,7 @@ export class VideoTriggersPanel {
     delBtn.title = 'Remove this loop';
     delBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      this.pushLoopUndo();
       this.loopScene.removeLoop(item.id);
     });
 
@@ -2352,7 +2706,10 @@ export class VideoTriggersPanel {
     inInput.step = '0.05';
     inInput.addEventListener('change', () => {
       const val = Number(inInput.value);
-      if (Number.isFinite(val)) this.loopScene.updateLoop(item.id, { startTime: val });
+      if (Number.isFinite(val)) {
+        this.pushLoopUndo();
+        this.loopScene.updateLoop(item.id, { startTime: val });
+      }
     });
     inField.appendChild(inInput);
 
@@ -2366,7 +2723,10 @@ export class VideoTriggersPanel {
     outInput.step = '0.05';
     outInput.addEventListener('change', () => {
       const val = Number(outInput.value);
-      if (Number.isFinite(val)) this.loopScene.updateLoop(item.id, { endTime: val });
+      if (Number.isFinite(val)) {
+        this.pushLoopUndo();
+        this.loopScene.updateLoop(item.id, { endTime: val });
+      }
     });
     outField.appendChild(outInput);
     trimRow.append(inField, outField);
@@ -2376,6 +2736,7 @@ export class VideoTriggersPanel {
 
     const styleField = document.createElement('label');
     styleField.className = 'video-field';
+    styleField.title = 'Loop playback style · Right-click for All Clips mode';
     styleField.innerHTML = `<span class="video-field-label">Style</span>`;
     const styleSelect = document.createElement('select');
     styleSelect.className = 'video-select';
@@ -2384,12 +2745,20 @@ export class VideoTriggersPanel {
       <option value="forward">Forward Loop</option>
     `;
     styleSelect.addEventListener('change', () => {
-      this.loopScene.updateLoop(item.id, { playStyle: styleSelect.value as VideoLoopStyle });
+      const playStyle = styleSelect.value as VideoLoopStyle;
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('playStyle')) {
+        this.loopScene.updateAllLoops({ playStyle });
+      } else {
+        this.loopScene.updateLoop(item.id, { playStyle });
+      }
     });
+    this.bindAllClipsToggle(styleField, 'loops', 'playStyle', 'Style');
     styleField.appendChild(styleSelect);
 
     const sweepField = document.createElement('label');
     sweepField.className = 'video-field';
+    sweepField.title = 'Beats per forward/back pass · Right-click for All Clips mode';
     sweepField.innerHTML = `<span class="video-field-label">Bounce</span>`;
     const sweepSelect = document.createElement('select');
     sweepSelect.className = 'video-select';
@@ -2400,12 +2769,20 @@ export class VideoTriggersPanel {
       <option value="4">4 Beats</option>
     `;
     sweepSelect.addEventListener('change', () => {
-      this.loopScene.updateLoop(item.id, { sweepBeats: Number(sweepSelect.value) });
+      const sweepBeats = Number(sweepSelect.value);
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('sweepBeats')) {
+        this.loopScene.updateAllLoops({ sweepBeats });
+      } else {
+        this.loopScene.updateLoop(item.id, { sweepBeats });
+      }
     });
+    this.bindAllClipsToggle(sweepField, 'loops', 'sweepBeats', 'Bounce');
     sweepField.appendChild(sweepSelect);
 
     const holdField = document.createElement('label');
     holdField.className = 'video-field';
+    holdField.title = 'Beats before advancing to the next loop · Right-click for All Clips mode';
     holdField.innerHTML = `<span class="video-field-label">Play For</span>`;
     const holdSelect = document.createElement('select');
     holdSelect.className = 'video-select';
@@ -2417,8 +2794,15 @@ export class VideoTriggersPanel {
       <option value="32">32 Beats</option>
     `;
     holdSelect.addEventListener('change', () => {
-      this.loopScene.updateLoop(item.id, { holdBeats: Number(holdSelect.value) });
+      const holdBeats = Number(holdSelect.value);
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('holdBeats')) {
+        this.loopScene.updateAllLoops({ holdBeats });
+      } else {
+        this.loopScene.updateLoop(item.id, { holdBeats });
+      }
     });
+    this.bindAllClipsToggle(holdField, 'loops', 'holdBeats', 'Play For');
     holdField.appendChild(holdSelect);
     timingRow.append(styleField, sweepField, holdField);
 
@@ -2427,6 +2811,7 @@ export class VideoTriggersPanel {
 
     const fitField = document.createElement('label');
     fitField.className = 'video-field';
+    fitField.title = 'Video framing · Right-click for All Clips mode';
     fitField.innerHTML = `<span class="video-field-label">Fit</span>`;
     const fitSelect = document.createElement('select');
     fitSelect.className = 'video-select';
@@ -2436,30 +2821,53 @@ export class VideoTriggersPanel {
       <option value="fill">Fill</option>
     `;
     fitSelect.addEventListener('change', () => {
-      this.loopScene.updateLoop(item.id, { fitMode: fitSelect.value as VideoLoopFitMode });
+      const fitMode = fitSelect.value as VideoLoopFitMode;
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('fitMode')) {
+        this.loopScene.updateAllLoops({ fitMode });
+      } else {
+        this.loopScene.updateLoop(item.id, { fitMode });
+      }
     });
+    this.bindAllClipsToggle(fitField, 'loops', 'fitMode', 'Fit');
     fitField.appendChild(fitSelect);
 
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
     muteBtn.className = 'video-mini-btn';
     muteBtn.textContent = '🔇 Mute';
-    muteBtn.title = 'Toggle loop audio on/off';
+    muteBtn.title = 'Toggle loop audio on/off · Right-click for All Clips mode';
     muteBtn.addEventListener('click', () => {
       const current = this.loopScene.getSnapshot().items.find((it) => it.id === item.id);
-      if (current) this.loopScene.updateLoop(item.id, { muted: !current.muted });
+      if (!current) return;
+      const muted = !current.muted;
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('muted')) {
+        this.loopScene.updateAllLoops({ muted });
+      } else {
+        this.loopScene.updateLoop(item.id, { muted });
+      }
     });
+    this.bindAllClipsToggle(muteBtn, 'loops', 'muted', 'Mute');
 
     const monoBtn = document.createElement('button');
     monoBtn.type = 'button';
     monoBtn.className = 'video-mini-btn video-mono-btn';
     monoBtn.textContent = 'Mono';
     monoBtn.setAttribute('aria-pressed', 'false');
-    monoBtn.title = 'Force audio to mono (sum L+R channels to center)';
+    monoBtn.title = 'Force audio to mono (sum L+R channels to center) · Right-click for All Clips mode';
     monoBtn.addEventListener('click', () => {
       const current = this.loopScene.getSnapshot().items.find((it) => it.id === item.id);
-      if (current) this.loopScene.updateLoop(item.id, { forceMono: !current.forceMono });
+      if (!current) return;
+      const forceMono = !current.forceMono;
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('forceMono')) {
+        this.loopScene.updateAllLoops({ forceMono });
+      } else {
+        this.loopScene.updateLoop(item.id, { forceMono });
+      }
     });
+    this.bindAllClipsToggle(monoBtn, 'loops', 'forceMono', 'Mono');
 
     const audioBtns = document.createElement('div');
     audioBtns.className = 'video-audio-btns';
@@ -2480,9 +2888,13 @@ export class VideoTriggersPanel {
       downBtn,
       inInput,
       outInput,
+      styleField,
       styleSelect,
+      sweepField,
       sweepSelect,
+      holdField,
       holdSelect,
+      fitField,
       fitSelect,
       muteBtn,
       monoBtn,

@@ -20,8 +20,18 @@ import {
   createRampMaterial,
   createTapeMaterial,
   createTubeMaterial,
+  createVideoOverlayMaterial,
   createVignetteMaterial,
 } from './shaders';
+
+export interface VideoOverlayLayer {
+  texture: THREE.Texture;
+  mediaWidth: number;
+  mediaHeight: number;
+  opacity: number;
+  blendMode: number;
+  fitMode: number;
+}
 
 const BLOOM_LEVELS = 5;
 
@@ -143,6 +153,7 @@ export class PostProcessPipeline {
   private halftoneMat: THREE.ShaderMaterial;
   private photomaticMat: THREE.ShaderMaterial;
   private tapeMat: THREE.ShaderMaterial;
+  private videoOverlayMat: THREE.ShaderMaterial;
 
   constructor(renderer: THREE.WebGLRenderer, width: number, height: number) {
     this.renderer = renderer;
@@ -198,6 +209,7 @@ export class PostProcessPipeline {
     this.halftoneMat = createHalftoneMaterial();
     this.photomaticMat = createPhotomaticMaterial();
     this.tapeMat = createTapeMaterial();
+    this.videoOverlayMat = createVideoOverlayMaterial();
 
     const geom = new THREE.PlaneGeometry(2, 2);
     this.quadMesh = new THREE.Mesh(geom, this.copyMat);
@@ -254,9 +266,11 @@ export class PostProcessPipeline {
     elapsed: number,
     outputTarget: THREE.WebGLRenderTarget | null = null,
     tape?: TapeSnapshot,
+    overlayLayers?: readonly VideoOverlayLayer[],
   ): void {
     this.frameCount += 1;
     const tapeActive = Boolean(tape && tape.alteration > 0.015);
+    const hasOverlays = Boolean(overlayLayers && overlayLayers.length > 0);
 
     // Update stateful time-dependent shaders
     if (fx.analogGlitch.enabled) {
@@ -321,8 +335,8 @@ export class PostProcessPipeline {
       this.glitchEffectMat.uniforms.uColorIntensity.value = ci;
     }
 
-    // Fast path: no effects enabled — render directly into outputTarget (screen or VR cinema target)
-    if (!fx.hasAnyEnabled() && !tapeActive) {
+    // Fast path: no effects or video overlays — render directly into outputTarget (screen or VR cinema target)
+    if (!fx.hasAnyEnabled() && !tapeActive && !hasOverlays) {
       this.motionSeeded = false;
       this.renderer.setRenderTarget(outputTarget);
       if (outputTarget !== null) {
@@ -344,6 +358,26 @@ export class PostProcessPipeline {
       readRT = writeRT;
       writeRT = tmp;
     };
+
+    // Composite active video trigger layers into the frame BEFORE Punch-In FX passes
+    if (hasOverlays && overlayLayers) {
+      for (const layer of overlayLayers) {
+        this.videoOverlayMat.uniforms.tOverlay.value = layer.texture;
+        (this.videoOverlayMat.uniforms.uViewportSize.value as THREE.Vector2).set(
+          this.width,
+          this.height,
+        );
+        (this.videoOverlayMat.uniforms.uMediaSize.value as THREE.Vector2).set(
+          Math.max(1, layer.mediaWidth),
+          Math.max(1, layer.mediaHeight),
+        );
+        this.videoOverlayMat.uniforms.uOpacity.value = layer.opacity;
+        this.videoOverlayMat.uniforms.uBlendMode.value = layer.blendMode;
+        this.videoOverlayMat.uniforms.uFitMode.value = layer.fitMode;
+        this.blit(readRT.texture, this.videoOverlayMat, writeRT);
+        swap();
+      }
+    }
 
     // Pass 1: Tube
     if (fx.tube.enabled) {
@@ -657,6 +691,7 @@ export class PostProcessPipeline {
     this.digitalNoiseTex.dispose();
     this.glitchDispTex.dispose();
     this.tapeMat.dispose();
+    this.videoOverlayMat.dispose();
     this.quadMesh.geometry.dispose();
   }
 }

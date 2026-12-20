@@ -377,10 +377,40 @@ function bootstrap(): void {
   const heldKeyNotes = new Map<string, { channel: number; note: number }>();
 
   window.addEventListener('keydown', (e) => {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-
+    const targetEl = e.target as HTMLElement | null;
+    const tag = targetEl?.tagName;
+    const isTextEntry =
+      tag === 'TEXTAREA' || (tag === 'INPUT' && (targetEl as HTMLInputElement).type !== 'range');
+    const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+
+    if (!isTextEntry) {
+      if (mod && key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        videoPanel.undo();
+        return;
+      }
+      if ((mod && key === 'y') || (mod && key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        videoPanel.redo();
+        return;
+      }
+      if (!mod && !e.altKey && videoPanel.isOpen()) {
+        if (key === 'z') {
+          e.preventDefault();
+          videoPanel.undo();
+          return;
+        }
+        if (key === 'y') {
+          e.preventDefault();
+          videoPanel.redo();
+          return;
+        }
+      }
+    }
+
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (mod || e.altKey) return;
 
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -510,6 +540,12 @@ function bootstrap(): void {
     videoEngine.onTape(snapshot);
     videoEngine.update(rawDt);
 
+    const fxOrTapeActive = fxState.hasAnyEnabled() || snapshot.alteration > 0.015;
+    const useWebGlVideoComposite =
+      renderer.xr.isPresenting || (fxOrTapeActive && videoEngine.hasActiveLayers());
+    videoEngine.setWebGlCompositeMode(useWebGlVideoComposite);
+    const overlayLayers = useWebGlVideoComposite ? videoEngine.getWebGlOverlayLayers() : undefined;
+
     if (renderer.xr.isPresenting) {
       const xrRenderTarget = renderer.getRenderTarget();
       xrRig.update(rawDt);
@@ -527,7 +563,7 @@ function bootstrap(): void {
         const prevXr = renderer.xr.enabled;
         renderer.xr.enabled = false;
         renderer.setClearColor(0x000000, 1);
-        if (fxState.hasAnyEnabled() || snapshot.alteration > 0.015) {
+        if (fxOrTapeActive || (overlayLayers && overlayLayers.length > 0)) {
           pipeline.resize(xrRig.screenTarget.width, xrRig.screenTarget.height);
         }
         pipeline.render(
@@ -538,6 +574,7 @@ function bootstrap(): void {
           tapeElapsed,
           xrRig.screenTarget,
           snapshot,
+          overlayLayers,
         );
         renderer.xr.enabled = prevXr;
         renderer.setRenderTarget(xrRenderTarget);
@@ -555,6 +592,7 @@ function bootstrap(): void {
         tapeElapsed,
         null,
         snapshot,
+        overlayLayers,
       );
     }
   });

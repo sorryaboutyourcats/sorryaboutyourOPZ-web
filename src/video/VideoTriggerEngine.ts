@@ -1,3 +1,5 @@
+import * as THREE from 'three';
+import type { VideoOverlayLayer } from '../fx/PostProcessPipeline';
 import {
   LIGHTS_CHANNEL,
   MODULE_CHANNEL,
@@ -82,6 +84,12 @@ export interface PersistedVideoState {
   slices: VideoSliceConfig[];
 }
 
+export interface VideoUndoSnapshot {
+  enabled: boolean;
+  sources: VideoSourcePersistenceMeta[];
+  slices: VideoSliceConfig[];
+}
+
 export interface VideoEngineSnapshot {
   sources: VideoSource[];
   slices: VideoSliceConfig[];
@@ -106,6 +114,9 @@ interface SliceRuntime {
   lastReverseSeekMs: number;
   autoEndPending: boolean;
   probing: boolean;
+  zOrder: number;
+  videoTexture: THREE.VideoTexture | null;
+  reverseTexture: THREE.CanvasTexture | null;
 }
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
@@ -163,6 +174,7 @@ export class VideoTriggerEngine {
   private nextSourceSeq = 1;
   private nextSliceSeq = 1;
   private zCounter = 10;
+  private webGlCompositeMode = false;
 
   private drumsMuted = false;
   private synthsMuted = false;
@@ -380,6 +392,9 @@ export class VideoTriggerEngine {
       lastReverseSeekMs: 0,
       autoEndPending,
       probing: false,
+      zOrder: 0,
+      videoTexture: null,
+      reverseTexture: null,
     };
 
     const finalizeMetadata = (): void => {
@@ -520,6 +535,36 @@ export class VideoTriggerEngine {
       rt.videoEl.volume = rt.config.volume;
     }
 
+    this.notify();
+  }
+
+  updateAllSlices(
+    patch: Partial<
+      Omit<VideoSliceConfig, 'id' | 'sourceId' | 'label' | 'note' | 'startTime' | 'endTime'>
+    >,
+  ): void {
+    if (this.runtimes.size === 0) return;
+    for (const rt of this.runtimes.values()) {
+      if (patch.channel !== undefined) rt.config.channel = clamp(Math.round(patch.channel), 0, 16);
+      if (patch.playMode !== undefined) rt.config.playMode = patch.playMode;
+      if (patch.speed !== undefined) rt.config.speed = clamp(patch.speed, 0.25, 4.0);
+      if (patch.syncBeats !== undefined) rt.config.syncBeats = Math.max(0, patch.syncBeats);
+      if (patch.muted !== undefined) rt.config.muted = patch.muted;
+      if (patch.forceMono !== undefined) {
+        rt.config.forceMono = Boolean(patch.forceMono);
+        videoMonoAudio.setForceMono(rt.videoEl, rt.config.forceMono);
+      }
+      if (patch.volume !== undefined) rt.config.volume = clamp(patch.volume, 0, 1);
+      if (patch.opacity !== undefined) rt.config.opacity = clamp(patch.opacity, 0.05, 1);
+      if (patch.blendMode !== undefined) rt.config.blendMode = patch.blendMode;
+      if (patch.fitMode !== undefined) rt.config.fitMode = patch.fitMode;
+
+      this.applyLayerStyles(rt);
+      if (rt.active && rt.lastEffectiveDir === 1) {
+        rt.videoEl.muted = rt.config.muted;
+        rt.videoEl.volume = rt.config.volume;
+      }
+    }
     this.notify();
   }
 
@@ -690,11 +735,265 @@ export class VideoTriggerEngine {
     this.notify();
   }
 
+  exportUndoState(): {
+    snapshot: VideoUndoSnapshot;
+    blobs: Map<string, Blob>;
+  } {
+    const sources: VideoSourcePersistenceMeta[] = [];
+    const blobs = new Map<string, Blob>();
+    for (const source of this.sources.values()) {
+      const blobInfo = this.sourceBlobs.get(source.id);
+      if (!blobInfo) continue;
+      sources.push({
+        id: source.id,
+        name: source.name,
+        mimeType: source.mimeType,
+        duration: source.duration,
+        width: source.width,
+        height: source.height,
+        blobKey: blobInfo.blobKey,
+      });
+      blobs.set(blobInfo.blobKey, blobInfo.blob);
+    }
+    const slices = Array.from(this.runtimes.values()).map((rt) => ({ ...rt.config }));
+    return {
+      snapshot: {
+        enabled: this.enabled,
+        sources,
+        slices,
+      },
+      blobs,
+    };
+  }
+
+  applyUndoState(snapshot: VideoUndoSnapshot, blobArchive: Map<string, Blob>): void {
+    this.enabled = snapshot.enabled;
+
+    let maxSrcSeq = this.nextSourceSeq - 1;
+    let maxSliceSeq = this.nextSliceSeq - 1;
+    const keepSourceIds = new Set(snapshot.sources.map((s) => s.id));
+    const keepSliceIds = new Set(snapshot.slices.map((sl) => sl.id));
+
+    // Remove runtimes that no longer exist or switched sourceId
+    const sliceSourceById = new Map(snapshot.slices.map((sl) => [sl.id, sl.sourceId]));
+    for (const [id, rt] of Array.from(this.runtimes.entries())) {
+      if (!keepSliceIds.has(id) || sliceSourceById.get(id) !== rt.config.sourceId) {
+        this.destroyRuntime(rt);
+        this.runtimes.delete(id);
+      }
+    }
+
+    // Revoke and remove sources no longer in snapshot
+    for (const [id, source] of Array.from(this.sources.entries())) {
+      if (!keepSourceIds.has(id)) {
+        URL.revokeObjectURL(source.url);
+        this.sources.delete(id);
+        this.sourceBlobs.delete(id);
+      }
+    }
+
+    // Keep existing sources intact; recreate any missing source from blobArchive
+    for (const meta of snapshot.sources) {
+      let existing = this.sources.get(meta.id);
+      if (!existing) {
+        const blob = blobArchive.get(meta.blobKey);
+        if (!blob) continue;
+        const url = URL.createObjectURL(blob);
+        existing = {
+          id: meta.id,
+          name: meta.name,
+          url,
+          mimeType: meta.mimeType || blob.type || 'video/mp4',
+          duration: Math.max(0, Number.isFinite(meta.duration) ? meta.duration : 0),
+          width: Math.max(0, meta.width || 0),
+          height: Math.max(0, meta.height || 0),
+          metadataLoaded: meta.duration > 0,
+        };
+        this.sources.set(meta.id, existing);
+        this.sourceBlobs.set(meta.id, { blob, blobKey: meta.blobKey });
+      }
+      const m = /(\d+)$/.exec(meta.id);
+      if (m) maxSrcSeq = Math.max(maxSrcSeq, Number(m[1]));
+    }
+
+    // Reconcile runtimes in exact snapshot order
+    const orderedRuntimes: Array<[string, SliceRuntime]> = [];
+    for (const sl of snapshot.slices) {
+      const source = this.sources.get(sl.sourceId);
+      if (!source) continue;
+      const existingRt = this.runtimes.get(sl.id);
+      if (existingRt) {
+        const prevStart = existingRt.config.startTime;
+        const prevEnd = existingRt.config.endTime;
+        const prevForceMono = existingRt.config.forceMono;
+        existingRt.config = {
+          ...sl,
+          startTime: Math.max(0, Number.isFinite(sl.startTime) ? sl.startTime : 0),
+          endTime: Math.max(0, Number.isFinite(sl.endTime) ? sl.endTime : 0),
+          speed: clamp(sl.speed ?? 1.0, 0.25, 4.0),
+          syncBeats: Math.max(0, sl.syncBeats ?? 0),
+          forceMono: Boolean(sl.forceMono),
+          volume: clamp(sl.volume ?? 1.0, 0, 1),
+          opacity: clamp(sl.opacity ?? 0.95, 0.05, 1),
+        };
+        this.applyLayerStyles(existingRt);
+        if (existingRt.config.forceMono !== prevForceMono) {
+          videoMonoAudio.setForceMono(existingRt.videoEl, existingRt.config.forceMono);
+        }
+        if (existingRt.active && existingRt.lastEffectiveDir === 1) {
+          existingRt.videoEl.muted = existingRt.config.muted;
+          existingRt.videoEl.volume = existingRt.config.volume;
+        }
+        if (existingRt.config.startTime !== prevStart || existingRt.config.endTime !== prevEnd) {
+          existingRt.reverseCache.clear();
+          existingRt.showingReverseCanvas = false;
+          if (!existingRt.active && !existingRt.probing) {
+            this.safeSeek(existingRt.videoEl, existingRt.config.startTime);
+          }
+        }
+        orderedRuntimes.push([sl.id, existingRt]);
+      } else {
+        const config: VideoSliceConfig = {
+          ...sl,
+          startTime: Math.max(0, Number.isFinite(sl.startTime) ? sl.startTime : 0),
+          endTime: Math.max(0, Number.isFinite(sl.endTime) ? sl.endTime : 0),
+          speed: clamp(sl.speed ?? 1.0, 0.25, 4.0),
+          syncBeats: Math.max(0, sl.syncBeats ?? 0),
+          forceMono: Boolean(sl.forceMono),
+          volume: clamp(sl.volume ?? 1.0, 0, 1),
+          opacity: clamp(sl.opacity ?? 0.95, 0.05, 1),
+        };
+        const createdRt = this.createSliceRuntime(source, config, config.endTime <= 0);
+        orderedRuntimes.push([config.id, createdRt]);
+      }
+      const m = /(\d+)$/.exec(sl.id);
+      if (m) maxSliceSeq = Math.max(maxSliceSeq, Number(m[1]));
+    }
+
+    this.runtimes.clear();
+    for (const [id, rt] of orderedRuntimes) {
+      this.runtimes.set(id, rt);
+    }
+
+    if (this.midiLearnSliceId !== null && !this.runtimes.has(this.midiLearnSliceId)) {
+      this.midiLearnSliceId = null;
+    }
+
+    this.nextSourceSeq = maxSrcSeq + 1;
+    this.nextSliceSeq = maxSliceSeq + 1;
+    this.notify();
+  }
+
+  hasActiveLayers(): boolean {
+    for (const rt of this.runtimes.values()) {
+      if (rt.active) return true;
+    }
+    return false;
+  }
+
+  setWebGlCompositeMode(enabled: boolean): void {
+    if (
+      this.webGlCompositeMode === enabled &&
+      this.overlayRoot.dataset.webglComposite === (enabled ? '1' : '0')
+    ) {
+      return;
+    }
+    this.webGlCompositeMode = enabled;
+    // Use opacity (not visibility: hidden, which child visibility: visible overrides) and leave empty in DOM mode so mix-blend-mode isn't isolated.
+    this.overlayRoot.style.opacity = enabled ? '0' : '';
+    this.overlayRoot.dataset.webglComposite = enabled ? '1' : '0';
+  }
+
+  getWebGlOverlayLayers(): VideoOverlayLayer[] {
+    const active: SliceRuntime[] = [];
+    for (const rt of this.runtimes.values()) {
+      if (rt.active) active.push(rt);
+    }
+    if (active.length === 0) return [];
+    active.sort((a, b) => a.zOrder - b.zOrder);
+
+    const blendIndex = (mode: VideoBlendMode): number => {
+      switch (mode) {
+        case 'screen': return 1;
+        case 'lighten': return 2;
+        case 'overlay': return 3;
+        case 'difference': return 4;
+        case 'multiply': return 5;
+        default: return 0;
+      }
+    };
+    const fitIndex = (mode: VideoFitMode): number => {
+      switch (mode) {
+        case 'contain': return 1;
+        case 'fill': return 2;
+        default: return 0;
+      }
+    };
+
+    const layers: VideoOverlayLayer[] = [];
+    for (const rt of active) {
+      if (rt.showingReverseCanvas && rt.reverseCanvas.width > 2 && rt.reverseCanvas.height > 2) {
+        if (!rt.reverseTexture) {
+          rt.reverseTexture = new THREE.CanvasTexture(rt.reverseCanvas);
+          rt.reverseTexture.colorSpace = THREE.NoColorSpace;
+          rt.reverseTexture.minFilter = THREE.LinearFilter;
+          rt.reverseTexture.magFilter = THREE.LinearFilter;
+          rt.reverseTexture.generateMipmaps = false;
+        }
+        rt.reverseTexture.needsUpdate = true;
+        layers.push({
+          texture: rt.reverseTexture,
+          mediaWidth: rt.reverseCanvas.width,
+          mediaHeight: rt.reverseCanvas.height,
+          opacity: rt.config.opacity,
+          blendMode: blendIndex(rt.config.blendMode),
+          fitMode: fitIndex(rt.config.fitMode),
+        });
+      } else if (
+        rt.videoEl.readyState >= rt.videoEl.HAVE_CURRENT_DATA &&
+        rt.videoEl.videoWidth > 0 &&
+        rt.videoEl.videoHeight > 0
+      ) {
+        if (!rt.videoTexture) {
+          rt.videoTexture = new THREE.VideoTexture(rt.videoEl);
+          rt.videoTexture.colorSpace = THREE.NoColorSpace;
+          rt.videoTexture.minFilter = THREE.LinearFilter;
+          rt.videoTexture.magFilter = THREE.LinearFilter;
+          rt.videoTexture.generateMipmaps = false;
+        }
+        rt.videoTexture.needsUpdate = true;
+        layers.push({
+          texture: rt.videoTexture,
+          mediaWidth: rt.videoEl.videoWidth,
+          mediaHeight: rt.videoEl.videoHeight,
+          opacity: rt.config.opacity,
+          blendMode: blendIndex(rt.config.blendMode),
+          fitMode: fitIndex(rt.config.fitMode),
+        });
+      } else if (rt.videoTexture && rt.videoEl.videoWidth > 0 && rt.videoEl.videoHeight > 0) {
+        // Hold last decoded frame during brief seek/loop-wrap readyState dips so the underlying scene doesn't flash.
+        layers.push({
+          texture: rt.videoTexture,
+          mediaWidth: rt.videoEl.videoWidth,
+          mediaHeight: rt.videoEl.videoHeight,
+          opacity: rt.config.opacity,
+          blendMode: blendIndex(rt.config.blendMode),
+          fitMode: fitIndex(rt.config.fitMode),
+        });
+      }
+    }
+    return layers;
+  }
+
   private destroyRuntime(rt: SliceRuntime): void {
     rt.active = false;
     rt.showingReverseCanvas = false;
     rt.heldKeys.clear();
     rt.reverseCache.dispose();
+    rt.videoTexture?.dispose();
+    rt.videoTexture = null;
+    rt.reverseTexture?.dispose();
+    rt.reverseTexture = null;
     rt.reverseCanvas.remove();
     videoMonoAudio.detach(rt.videoEl);
     rt.videoEl.pause();
@@ -917,6 +1216,7 @@ export class VideoTriggerEngine {
     rt.reverseVirtualTime = effectiveDir === 1 ? start : end;
 
     this.zCounter += 1;
+    rt.zOrder = this.zCounter;
     const z = String(this.zCounter);
     rt.videoEl.style.zIndex = z;
     rt.reverseCanvas.style.zIndex = z;

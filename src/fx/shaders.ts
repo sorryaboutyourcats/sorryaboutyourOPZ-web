@@ -894,3 +894,91 @@ export function createTapeMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
   });
 }
+
+// Video Trigger overlay compositing pass (runs inside PostProcessPipeline before Punch-In FX)
+export function createVideoOverlayMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: null },
+      tOverlay: { value: null },
+      uViewportSize: { value: new THREE.Vector2(1280, 720) },
+      uMediaSize: { value: new THREE.Vector2(1280, 720) },
+      uOpacity: { value: 1.0 },
+      uBlendMode: { value: 0 },
+      uFitMode: { value: 0 },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform sampler2D tDiffuse;
+      uniform sampler2D tOverlay;
+      uniform vec2 uViewportSize;
+      uniform vec2 uMediaSize;
+      uniform float uOpacity;
+      uniform int uBlendMode;
+      uniform int uFitMode;
+      varying vec2 vUv;
+
+      float blendOverlayCh(float b, float s) {
+        return b < 0.5 ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s));
+      }
+
+      void main() {
+        vec3 base = texture2D(tDiffuse, vUv).rgb;
+        float viewAspect = uViewportSize.x / max(1.0, uViewportSize.y);
+        float mediaAspect = uMediaSize.x / max(1.0, uMediaSize.y);
+
+        vec2 ovUv = vUv;
+        if (uFitMode == 0) {
+          // cover
+          if (viewAspect > mediaAspect) {
+            float scale = mediaAspect / viewAspect;
+            ovUv.y = (ovUv.y - 0.5) * scale + 0.5;
+          } else {
+            float scale = viewAspect / mediaAspect;
+            ovUv.x = (ovUv.x - 0.5) * scale + 0.5;
+          }
+        } else if (uFitMode == 1) {
+          // contain
+          if (viewAspect > mediaAspect) {
+            float scale = viewAspect / mediaAspect;
+            ovUv.x = (ovUv.x - 0.5) * scale + 0.5;
+          } else {
+            float scale = mediaAspect / viewAspect;
+            ovUv.y = (ovUv.y - 0.5) * scale + 0.5;
+          }
+        }
+
+        float inside = 1.0;
+        if (uFitMode == 1) {
+          inside =
+            step(0.0, ovUv.x) * step(ovUv.x, 1.0) *
+            step(0.0, ovUv.y) * step(ovUv.y, 1.0);
+        }
+
+        vec3 src = texture2D(tOverlay, clamp(ovUv, 0.0, 1.0)).rgb;
+        vec3 blended = src;
+        if (uBlendMode == 1) {
+          blended = 1.0 - (1.0 - base) * (1.0 - src);
+        } else if (uBlendMode == 2) {
+          blended = max(base, src);
+        } else if (uBlendMode == 3) {
+          blended = vec3(
+            blendOverlayCh(base.r, src.r),
+            blendOverlayCh(base.g, src.g),
+            blendOverlayCh(base.b, src.b)
+          );
+        } else if (uBlendMode == 4) {
+          blended = abs(base - src);
+        } else if (uBlendMode == 5) {
+          blended = base * src;
+        }
+
+        float alpha = clamp(uOpacity, 0.0, 1.0) * inside;
+        gl_FragColor = vec4(mix(base, blended, alpha), 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+  });
+}

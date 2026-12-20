@@ -48,6 +48,11 @@ export interface PersistedLoopState {
   items: VideoLoopItemConfig[];
 }
 
+export interface LoopUndoSnapshot {
+  sources: VideoSourcePersistenceMeta[];
+  items: VideoLoopItemConfig[];
+}
+
 export interface VideoLoopSnapshot {
   sources: VideoLoopSource[];
   items: VideoLoopItemConfig[];
@@ -467,6 +472,46 @@ export class VideoLoopScene implements VisualizerScene {
     this.notify();
   }
 
+  updateAllLoops(
+    patch: Partial<
+      Omit<VideoLoopItemConfig, 'id' | 'sourceId' | 'label' | 'startTime' | 'endTime'>
+    >,
+  ): void {
+    if (this.runtimes.size === 0) return;
+    let fitChanged = false;
+    for (const rt of this.runtimes.values()) {
+      if (patch.sweepBeats !== undefined) {
+        rt.config.sweepBeats = Math.max(0.25, patch.sweepBeats);
+      }
+      if (patch.holdBeats !== undefined) {
+        rt.config.holdBeats = Math.max(0.5, patch.holdBeats);
+      }
+      if (patch.playStyle !== undefined) {
+        rt.config.playStyle = patch.playStyle;
+      }
+      if (patch.fitMode !== undefined) {
+        rt.config.fitMode = patch.fitMode;
+        if (this.activeItemId === rt.config.id) {
+          fitChanged = true;
+        }
+      }
+      if (patch.muted !== undefined) {
+        rt.config.muted = patch.muted;
+        if (rt.lastDir === 1) {
+          rt.videoEl.muted = rt.config.muted;
+        }
+      }
+      if (patch.forceMono !== undefined) {
+        rt.config.forceMono = Boolean(patch.forceMono);
+        videoMonoAudio.setForceMono(rt.videoEl, rt.config.forceMono);
+      }
+    }
+    if (fitChanged) {
+      this.updateQuadFit();
+    }
+    this.notify();
+  }
+
   replaceSourceLoops(
     sourceId: string,
     segments: Array<{ startTime: number; endTime: number }>,
@@ -746,6 +791,157 @@ export class VideoLoopScene implements VisualizerScene {
     this.nextLoopSeq = maxLoopSeq + 1;
     this.totalBeats = 0;
     this.syncActiveSelection(true);
+    this.notify();
+  }
+
+  exportUndoState(): {
+    snapshot: LoopUndoSnapshot;
+    blobs: Map<string, Blob>;
+  } {
+    const sources: VideoSourcePersistenceMeta[] = [];
+    const blobs = new Map<string, Blob>();
+    for (const source of this.sources.values()) {
+      const blobInfo = this.sourceBlobs.get(source.id);
+      if (!blobInfo) continue;
+      sources.push({
+        id: source.id,
+        name: source.name,
+        mimeType: source.mimeType,
+        duration: source.duration,
+        width: source.width,
+        height: source.height,
+        blobKey: blobInfo.blobKey,
+      });
+      blobs.set(blobInfo.blobKey, blobInfo.blob);
+    }
+    const items: VideoLoopItemConfig[] = [];
+    for (const lid of this.orderedIds) {
+      const rt = this.runtimes.get(lid);
+      if (rt) items.push({ ...rt.config });
+    }
+    return {
+      snapshot: { sources, items },
+      blobs,
+    };
+  }
+
+  applyUndoState(snapshot: LoopUndoSnapshot, blobArchive: Map<string, Blob>): void {
+    let maxSrcSeq = this.nextSourceSeq - 1;
+    let maxLoopSeq = this.nextLoopSeq - 1;
+    const keepSourceIds = new Set(snapshot.sources.map((s) => s.id));
+    const keepItemIds = new Set(snapshot.items.map((it) => it.id));
+    const itemSourceById = new Map(snapshot.items.map((it) => [it.id, it.sourceId]));
+
+    // Remove runtimes that no longer exist or changed sourceId
+    for (const [id, rt] of Array.from(this.runtimes.entries())) {
+      if (!keepItemIds.has(id) || itemSourceById.get(id) !== rt.config.sourceId) {
+        this.destroyRuntime(rt);
+        this.runtimes.delete(id);
+        if (this.activeItemId === id) {
+          this.activeItemId = null;
+          this.activeIndex = -1;
+          this.quadMesh.material = this.standbyMaterial;
+        }
+      }
+    }
+
+    // Revoke and remove sources no longer in snapshot
+    for (const [id, source] of Array.from(this.sources.entries())) {
+      if (!keepSourceIds.has(id)) {
+        URL.revokeObjectURL(source.url);
+        this.sources.delete(id);
+        this.sourceBlobs.delete(id);
+      }
+    }
+
+    // Reuse existing sources; recreate any missing source from blobArchive
+    for (const meta of snapshot.sources) {
+      let existing = this.sources.get(meta.id);
+      if (!existing) {
+        const blob = blobArchive.get(meta.blobKey);
+        if (!blob) continue;
+        const url = URL.createObjectURL(blob);
+        existing = {
+          id: meta.id,
+          name: meta.name,
+          url,
+          mimeType: meta.mimeType || blob.type || 'video/mp4',
+          duration: Math.max(0, Number.isFinite(meta.duration) ? meta.duration : 0),
+          width: Math.max(0, meta.width || 0),
+          height: Math.max(0, meta.height || 0),
+          metadataLoaded: meta.duration > 0,
+        };
+        this.sources.set(meta.id, existing);
+        this.sourceBlobs.set(meta.id, { blob, blobKey: meta.blobKey });
+      }
+      const m = /(\d+)$/.exec(meta.id);
+      if (m) maxSrcSeq = Math.max(maxSrcSeq, Number(m[1]));
+    }
+
+    // Reconcile loop runtimes in exact snapshot order
+    const nextOrder: string[] = [];
+    for (const item of snapshot.items) {
+      const source = this.sources.get(item.sourceId);
+      if (!source) continue;
+      const existingRt = this.runtimes.get(item.id);
+      if (existingRt) {
+        const prevStart = existingRt.config.startTime;
+        const prevEnd = existingRt.config.endTime;
+        const prevFit = existingRt.config.fitMode;
+        const prevForceMono = existingRt.config.forceMono;
+        existingRt.config = {
+          ...item,
+          startTime: Math.max(0, Number.isFinite(item.startTime) ? item.startTime : 0),
+          endTime: Math.max(0, Number.isFinite(item.endTime) ? item.endTime : 0),
+          sweepBeats: Math.max(0.25, item.sweepBeats ?? 1),
+          holdBeats: Math.max(0.5, item.holdBeats ?? 8),
+          playStyle: item.playStyle === 'forward' ? 'forward' : 'boomerang',
+          fitMode: item.fitMode === 'contain' || item.fitMode === 'fill' ? item.fitMode : 'cover',
+          muted: item.muted !== false,
+          forceMono: Boolean(item.forceMono),
+        };
+        if (existingRt.config.forceMono !== prevForceMono) {
+          videoMonoAudio.setForceMono(existingRt.videoEl, existingRt.config.forceMono);
+        }
+        if (existingRt.lastDir === 1) {
+          existingRt.videoEl.muted = existingRt.config.muted;
+        }
+        if (this.activeItemId === item.id && existingRt.config.fitMode !== prevFit) {
+          this.updateQuadFit();
+        }
+        if (existingRt.config.startTime !== prevStart || existingRt.config.endTime !== prevEnd) {
+          existingRt.reverseCache.clear();
+          existingRt.usingReverseTex = false;
+          existingRt.precuedStart = false;
+          if (this.activeItemId !== item.id && !existingRt.probing) {
+            this.safeSeek(existingRt.videoEl, existingRt.config.startTime);
+          }
+        }
+      } else {
+        const config: VideoLoopItemConfig = {
+          ...item,
+          startTime: Math.max(0, Number.isFinite(item.startTime) ? item.startTime : 0),
+          endTime: Math.max(0, Number.isFinite(item.endTime) ? item.endTime : 0),
+          sweepBeats: Math.max(0.25, item.sweepBeats ?? 1),
+          holdBeats: Math.max(0.5, item.holdBeats ?? 8),
+          playStyle: item.playStyle === 'forward' ? 'forward' : 'boomerang',
+          fitMode: item.fitMode === 'contain' || item.fitMode === 'fill' ? item.fitMode : 'cover',
+          muted: item.muted !== false,
+          forceMono: Boolean(item.forceMono),
+        };
+        this.createLoopRuntime(source, config, config.endTime <= 0);
+      }
+      nextOrder.push(item.id);
+      const m = /(\d+)$/.exec(item.id);
+      if (m) maxLoopSeq = Math.max(maxLoopSeq, Number(m[1]));
+    }
+
+    this.orderedIds.length = 0;
+    this.orderedIds.push(...nextOrder);
+
+    this.nextSourceSeq = maxSrcSeq + 1;
+    this.nextLoopSeq = maxLoopSeq + 1;
+    this.syncActiveSelection(false);
     this.notify();
   }
 
