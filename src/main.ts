@@ -173,6 +173,7 @@ function bootstrap(): void {
   };
   videoEngine.onChange(() => syncVideoHud());
   videoPanel.onOpenChange(() => syncVideoHud());
+  void videoPanel.initPersistence();
 
   kiraPolygraphScene.setFallbackBpm(demoSequencer.getBpm());
   catnipBrigadeScene.setFallbackBpm(demoSequencer.getBpm());

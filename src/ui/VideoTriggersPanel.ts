@@ -1,5 +1,10 @@
 import { OPZ_TRACK_MAP } from '../midi/opzMapping';
 import {
+  AUTOSAVE_PRESET_ID,
+  VideoPresetStore,
+  type VideoPresetSummary,
+} from '../video/VideoPresetStore';
+import {
   formatMidiNote,
   type VideoBlendMode,
   type VideoEngineSnapshot,
@@ -50,8 +55,23 @@ function formatSeconds(sec: number): string {
   return mins > 0 ? `${mins}:${rem.toFixed(1).padStart(4, '0')}` : `${rem.toFixed(2)}s`;
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function configFingerprint(snap: VideoEngineSnapshot): string {
+  return JSON.stringify({
+    enabled: snap.enabled,
+    sources: snap.sources.map((s) => [s.id, s.duration, s.width, s.height]),
+    slices: snap.slices,
+  });
+}
+
 export class VideoTriggersPanel {
   private readonly engine: VideoTriggerEngine;
+  private readonly store = new VideoPresetStore();
   private readonly drawerEl: HTMLElement;
   private readonly curtainEl: HTMLElement;
   private readonly bodyEl: HTMLElement;
@@ -62,13 +82,26 @@ export class VideoTriggersPanel {
   private readonly fileInputEl: HTMLInputElement;
   private readonly dropzoneEl: HTMLElement;
 
+  private readonly presetNameInput: HTMLInputElement;
+  private readonly savePresetBtn: HTMLButtonElement;
+  private readonly presetSelect: HTMLSelectElement;
+  private readonly loadPresetBtn: HTMLButtonElement;
+  private readonly deletePresetBtn: HTMLButtonElement;
+  private readonly presetStatusEl: HTMLElement;
+  private readonly clearClipsBtn: HTMLButtonElement;
+
   private readonly sourceDom = new Map<string, SourceDomRefs>();
   private readonly sliceDom = new Map<string, SliceDomRefs>();
   private readonly selectedSliceBySource = new Map<string, string>();
   private readonly openListeners = new Set<(open: boolean) => void>();
 
+  private presets: VideoPresetSummary[] = [];
   private openState = false;
   private dragDepth = 0;
+  private persistenceReady = false;
+  private isRestoring = false;
+  private lastConfigFingerprint = '';
+  private autosaveTimer: number | null = null;
 
   constructor(mountRoot: HTMLElement, engine: VideoTriggerEngine) {
     this.engine = engine;
@@ -135,6 +168,97 @@ export class VideoTriggersPanel {
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'video-drawer-body';
 
+    const presetsBar = document.createElement('div');
+    presetsBar.className = 'video-presets-bar';
+
+    const saveRow = document.createElement('div');
+    saveRow.className = 'video-presets-row';
+
+    this.presetNameInput = document.createElement('input');
+    this.presetNameInput.type = 'text';
+    this.presetNameInput.id = 'video-preset-name';
+    this.presetNameInput.className = 'video-input';
+    this.presetNameInput.placeholder = 'Set name (e.g. Live Set 1)';
+    this.presetNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.handleSavePreset();
+      }
+    });
+
+    this.savePresetBtn = document.createElement('button');
+    this.savePresetBtn.type = 'button';
+    this.savePresetBtn.id = 'video-save-btn';
+    this.savePresetBtn.className = 'video-mini-btn active';
+    this.savePresetBtn.textContent = 'Save';
+    this.savePresetBtn.title = 'Save current clips, cue slices, and mappings in this browser';
+    this.savePresetBtn.addEventListener('click', () => {
+      void this.handleSavePreset();
+    });
+    saveRow.append(this.presetNameInput, this.savePresetBtn);
+
+    const loadRow = document.createElement('div');
+    loadRow.className = 'video-presets-row load-row';
+
+    this.presetSelect = document.createElement('select');
+    this.presetSelect.id = 'video-preset-select';
+    this.presetSelect.className = 'video-select';
+    this.presetSelect.innerHTML = `<option value="">Saved sets (0)</option>`;
+    this.presetSelect.addEventListener('change', () => {
+      const selected = this.presets.find((p) => p.id === this.presetSelect.value);
+      this.loadPresetBtn.disabled = !selected;
+      this.deletePresetBtn.disabled = !selected;
+      if (selected) {
+        this.presetNameInput.value = selected.name;
+      }
+    });
+
+    this.loadPresetBtn = document.createElement('button');
+    this.loadPresetBtn.type = 'button';
+    this.loadPresetBtn.id = 'video-load-btn';
+    this.loadPresetBtn.className = 'video-mini-btn';
+    this.loadPresetBtn.textContent = 'Load';
+    this.loadPresetBtn.disabled = true;
+    this.loadPresetBtn.title = 'Load the selected saved set';
+    this.loadPresetBtn.addEventListener('click', () => {
+      void this.handleLoadPreset();
+    });
+
+    this.deletePresetBtn = document.createElement('button');
+    this.deletePresetBtn.type = 'button';
+    this.deletePresetBtn.id = 'video-delete-preset-btn';
+    this.deletePresetBtn.className = 'video-mini-btn danger';
+    this.deletePresetBtn.textContent = '×';
+    this.deletePresetBtn.disabled = true;
+    this.deletePresetBtn.title = 'Delete the selected saved set';
+    this.deletePresetBtn.addEventListener('click', () => {
+      void this.handleDeletePreset();
+    });
+    loadRow.append(this.presetSelect, this.loadPresetBtn, this.deletePresetBtn);
+
+    const footerRow = document.createElement('div');
+    footerRow.className = 'video-presets-footer';
+
+    this.presetStatusEl = document.createElement('span');
+    this.presetStatusEl.id = 'video-presets-status';
+    this.presetStatusEl.className = 'video-presets-status';
+    this.presetStatusEl.textContent = 'Auto-saves locally in browser';
+
+    this.clearClipsBtn = document.createElement('button');
+    this.clearClipsBtn.type = 'button';
+    this.clearClipsBtn.id = 'video-clear-clips-btn';
+    this.clearClipsBtn.className = 'video-mini-btn danger';
+    this.clearClipsBtn.textContent = 'Clear Clips';
+    this.clearClipsBtn.disabled = true;
+    this.clearClipsBtn.title = 'Remove all loaded clips from the current session';
+    this.clearClipsBtn.addEventListener('click', () => {
+      this.engine.clearAll();
+      this.setPresetStatus('Cleared current session');
+    });
+
+    footerRow.append(this.presetStatusEl, this.clearClipsBtn);
+    presetsBar.append(saveRow, loadRow, footerRow);
+
     this.dropzoneEl = document.createElement('div');
     this.dropzoneEl.className = 'video-dropzone';
     this.dropzoneEl.id = 'video-dropzone';
@@ -192,6 +316,7 @@ export class VideoTriggersPanel {
     this.sourcesContainerEl.style.gap = '10px';
 
     this.bodyEl.append(
+      presetsBar,
       this.dropzoneEl,
       this.fileInputEl,
       this.emptyHintEl,
@@ -280,11 +405,171 @@ export class VideoTriggersPanel {
     }
   }
 
+  async initPersistence(): Promise<void> {
+    if (!this.store.isAvailable()) {
+      this.setPresetStatus('Local save unavailable');
+      return;
+    }
+    try {
+      await this.refreshPresetList();
+      const autosaved = await this.store.loadPreset(AUTOSAVE_PRESET_ID);
+      if (autosaved && autosaved.state.sources.length > 0) {
+        this.isRestoring = true;
+        try {
+          this.engine.restoreState(autosaved.state);
+          this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+        } finally {
+          this.isRestoring = false;
+        }
+        const n = autosaved.state.slices.length;
+        this.setPresetStatus(`Restored last session · ${n} ${n === 1 ? 'slice' : 'slices'}`);
+      } else {
+        this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+      }
+      this.persistenceReady = true;
+    } catch {
+      this.setPresetStatus('Local save unavailable');
+    }
+  }
+
+  private setPresetStatus(msg: string): void {
+    this.presetStatusEl.textContent = msg;
+    this.presetStatusEl.title = msg;
+  }
+
+  private async refreshPresetList(selectId?: string): Promise<void> {
+    this.presets = await this.store.listPresets();
+    const targetVal = selectId ?? this.presetSelect.value;
+    this.presetSelect.innerHTML = '';
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = `Saved sets (${this.presets.length})`;
+    this.presetSelect.appendChild(placeholder);
+
+    for (const p of this.presets) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name} · ${p.sliceCount} ${p.sliceCount === 1 ? 'slice' : 'slices'} (${formatBytes(p.totalBytes)})`;
+      this.presetSelect.appendChild(opt);
+    }
+
+    const exists = this.presets.some((p) => p.id === targetVal);
+    this.presetSelect.value = exists ? targetVal : '';
+    this.loadPresetBtn.disabled = !exists;
+    this.deletePresetBtn.disabled = !exists;
+  }
+
+  private scheduleAutosave(): void {
+    if (!this.persistenceReady || this.isRestoring) return;
+    if (this.autosaveTimer !== null) {
+      window.clearTimeout(this.autosaveTimer);
+    }
+    this.autosaveTimer = window.setTimeout(() => {
+      this.autosaveTimer = null;
+      const state = this.engine.exportState();
+      void this.store.saveAutosave(state).catch(() => {
+        this.setPresetStatus('Auto-save failed (storage full?)');
+      });
+    }, 700);
+  }
+
+  private async handleSavePreset(): Promise<void> {
+    if (!this.store.isAvailable()) {
+      this.setPresetStatus('Local save unavailable');
+      return;
+    }
+    const state = this.engine.exportState();
+    if (state.sources.length === 0) {
+      this.setPresetStatus('Add at least one clip before saving');
+      return;
+    }
+
+    const selected = this.presets.find((p) => p.id === this.presetSelect.value);
+    const typed = this.presetNameInput.value.trim();
+    const name = typed || selected?.name || `Set ${this.presets.length + 1}`;
+    const existingMatch = this.presets.find(
+      (p) => p.name.toLowerCase() === name.toLowerCase(),
+    );
+
+    this.savePresetBtn.disabled = true;
+    try {
+      const saved = await this.store.savePreset(name, state, existingMatch?.id);
+      await this.store.saveAutosave(state);
+      this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+      await this.refreshPresetList(saved.id);
+      this.presetNameInput.value = saved.name;
+      this.setPresetStatus(
+        `Saved "${saved.name}" · ${saved.sliceCount} ${saved.sliceCount === 1 ? 'slice' : 'slices'} (${formatBytes(saved.totalBytes)})`,
+      );
+    } catch {
+      this.setPresetStatus('Save failed (storage quota exceeded?)');
+    } finally {
+      this.savePresetBtn.disabled = false;
+    }
+  }
+
+  private async handleLoadPreset(): Promise<void> {
+    const id = this.presetSelect.value;
+    if (!id) return;
+    this.loadPresetBtn.disabled = true;
+    try {
+      const loaded = await this.store.loadPreset(id);
+      if (!loaded) {
+        this.setPresetStatus('Could not load saved set');
+        await this.refreshPresetList('');
+        return;
+      }
+      this.isRestoring = true;
+      try {
+        this.engine.restoreState(loaded.state);
+        this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+      } finally {
+        this.isRestoring = false;
+      }
+      await this.store.saveAutosave(this.engine.exportState());
+      const n = loaded.state.slices.length;
+      this.setPresetStatus(`Loaded "${loaded.name}" · ${n} ${n === 1 ? 'slice' : 'slices'}`);
+    } catch {
+      this.setPresetStatus('Failed to load saved set');
+    } finally {
+      this.loadPresetBtn.disabled = !this.presets.some((p) => p.id === this.presetSelect.value);
+    }
+  }
+
+  private async handleDeletePreset(): Promise<void> {
+    const id = this.presetSelect.value;
+    const selected = this.presets.find((p) => p.id === id);
+    if (!id || !selected) return;
+    this.deletePresetBtn.disabled = true;
+    try {
+      await this.store.deletePreset(id);
+      await this.refreshPresetList('');
+      if (this.presetNameInput.value.trim() === selected.name) {
+        this.presetNameInput.value = '';
+      }
+      this.setPresetStatus(`Deleted "${selected.name}"`);
+    } catch {
+      this.setPresetStatus('Failed to delete saved set');
+    } finally {
+      this.deletePresetBtn.disabled = !this.presets.some((p) => p.id === this.presetSelect.value);
+    }
+  }
+
   private syncFromEngine(snap: VideoEngineSnapshot): void {
     this.bpmBadgeEl.textContent = `${snap.currentBpm} BPM`;
     this.enableBtn.textContent = snap.enabled ? 'On' : 'Bypass';
     this.enableBtn.classList.toggle('active', snap.enabled);
     this.emptyHintEl.classList.toggle('hidden', snap.sources.length > 0);
+    this.clearClipsBtn.disabled = snap.sources.length === 0;
+
+    if (this.persistenceReady && !this.isRestoring) {
+      const fp = configFingerprint(snap);
+      if (fp !== this.lastConfigFingerprint) {
+        this.lastConfigFingerprint = fp;
+        this.scheduleAutosave();
+      }
+    }
 
     const activeSourceIds = new Set(snap.sources.map((s) => s.id));
     const activeSliceIds = new Set(snap.slices.map((sl) => sl.id));
@@ -807,7 +1092,8 @@ export class VideoTriggersPanel {
       <option value="oneshot">One-Shot</option>
       <option value="loop">Loop</option>
       <option value="gate">Hold (Gate)</option>
-      <option value="boomerang">Boomerang</option>
+      <option value="boomerang-oneshot">Boomerang (Once)</option>
+      <option value="boomerang">Boomerang (Loop)</option>
       <option value="boomerang-gate">Boomerang (Hold)</option>
     `;
     modeSelect.addEventListener('change', () => {

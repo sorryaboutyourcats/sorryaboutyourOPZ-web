@@ -62,8 +62,6 @@ body,
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 2;
-  overflow: hidden;
 }
 
 .video-trigger-layer {
@@ -74,7 +72,6 @@ body,
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  will-change: opacity;
 }
 
 html.xr-ar-active,
@@ -1115,3 +1112,51 @@ html.xr-ar-active #stage-canvas {
   color: var(--opz-mint);
   border-color: rgba(45, 212, 191, 0.6);
 }
+
+/* Video Triggers Saved Presets Bar */
+.video-presets-bar {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: rgba(14, 15, 19, 0.72);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.video-presets-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.video-presets-row.load-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.video-presets-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 20px;
+}
+
+.video-presets-status {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.video-mini-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  pointer-events: none;
+}
+

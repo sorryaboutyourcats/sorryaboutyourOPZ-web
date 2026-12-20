@@ -9,6 +9,7 @@ export type VideoPlayMode =
   | 'oneshot'
   | 'loop'
   | 'gate'
+  | 'boomerang-oneshot'
   | 'boomerang'
   | 'boomerang-gate';
 
@@ -33,6 +34,16 @@ export interface VideoSource {
   metadataLoaded: boolean;
 }
 
+export interface VideoSourcePersistenceMeta {
+  id: string;
+  name: string;
+  mimeType: string;
+  duration: number;
+  width: number;
+  height: number;
+  blobKey: string;
+}
+
 export interface VideoSliceConfig {
   id: string;
   sourceId: string;
@@ -52,6 +63,15 @@ export interface VideoSliceConfig {
   opacity: number;
   blendMode: VideoBlendMode;
   fitMode: VideoFitMode;
+}
+
+export interface PersistedVideoState {
+  enabled: boolean;
+  sources: Array<{
+    meta: VideoSourcePersistenceMeta;
+    blob: Blob;
+  }>;
+  slices: VideoSliceConfig[];
 }
 
 export interface VideoEngineSnapshot {
@@ -101,6 +121,7 @@ function clamp(v: number, min: number, max: number): number {
 export class VideoTriggerEngine {
   private readonly overlayRoot: HTMLElement;
   private readonly sources = new Map<string, VideoSource>();
+  private readonly sourceBlobs = new Map<string, { blob: Blob; blobKey: string }>();
   private readonly runtimes = new Map<string, SliceRuntime>();
   private readonly listeners = new Set<(snap: VideoEngineSnapshot) => void>();
 
@@ -135,6 +156,10 @@ export class VideoTriggerEngine {
     for (const file of arr) {
       const id = `vid-src-${this.nextSourceSeq++}`;
       const url = URL.createObjectURL(file);
+      const blobKey =
+        file.size > 0
+          ? `f:${file.name}:${file.size}:${file.lastModified}`
+          : `u:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const source: VideoSource = {
         id,
         name: file.name,
@@ -146,6 +171,7 @@ export class VideoTriggerEngine {
         metadataLoaded: false,
       };
       this.sources.set(id, source);
+      this.sourceBlobs.set(id, { blob: file, blobKey });
       added.push(source);
 
       this.addSliceInternal(
@@ -231,6 +257,16 @@ export class VideoTriggerEngine {
       fitMode: overrides?.fitMode ?? 'cover',
     };
 
+    const autoEndPending = isInitialForSource && !hasExplicitEnd && !source.metadataLoaded;
+    this.createSliceRuntime(source, config, autoEndPending);
+    return config;
+  }
+
+  private createSliceRuntime(
+    source: VideoSource,
+    config: VideoSliceConfig,
+    autoEndPending: boolean,
+  ): SliceRuntime {
     const videoEl = document.createElement('video');
     videoEl.className = 'video-trigger-layer';
     videoEl.src = source.url;
@@ -249,7 +285,7 @@ export class VideoTriggerEngine {
       heldKeys: new Set(),
       reverseCarry: 0,
       lastReverseSeekMs: 0,
-      autoEndPending: isInitialForSource && !hasExplicitEnd && !source.metadataLoaded,
+      autoEndPending,
       probing: false,
     };
 
@@ -322,8 +358,8 @@ export class VideoTriggerEngine {
 
     this.applyLayerStyles(rt);
     this.overlayRoot.appendChild(videoEl);
-    this.runtimes.set(id, rt);
-    return config;
+    this.runtimes.set(config.id, rt);
+    return rt;
   }
 
   updateSlice(
@@ -412,6 +448,104 @@ export class VideoTriggerEngine {
 
     URL.revokeObjectURL(source.url);
     this.sources.delete(sourceId);
+    this.sourceBlobs.delete(sourceId);
+    this.notify();
+  }
+
+  exportState(): PersistedVideoState {
+    const sources: PersistedVideoState['sources'] = [];
+    for (const source of this.sources.values()) {
+      const blobInfo = this.sourceBlobs.get(source.id);
+      if (!blobInfo) continue;
+      sources.push({
+        meta: {
+          id: source.id,
+          name: source.name,
+          mimeType: source.mimeType,
+          duration: source.duration,
+          width: source.width,
+          height: source.height,
+          blobKey: blobInfo.blobKey,
+        },
+        blob: blobInfo.blob,
+      });
+    }
+    const slices = Array.from(this.runtimes.values()).map((rt) => ({ ...rt.config }));
+    return {
+      enabled: this.enabled,
+      sources,
+      slices,
+    };
+  }
+
+  private clearInternal(): void {
+    this.midiLearnSliceId = null;
+    for (const rt of this.runtimes.values()) {
+      this.destroyRuntime(rt);
+    }
+    this.runtimes.clear();
+    for (const source of this.sources.values()) {
+      URL.revokeObjectURL(source.url);
+    }
+    this.sources.clear();
+    this.sourceBlobs.clear();
+  }
+
+  clearAll(): void {
+    if (this.sources.size === 0 && this.runtimes.size === 0) return;
+    this.clearInternal();
+    this.notify();
+  }
+
+  restoreState(state: PersistedVideoState): void {
+    this.clearInternal();
+    this.enabled = state.enabled;
+
+    let maxSrcSeq = this.nextSourceSeq - 1;
+    let maxSliceSeq = this.nextSliceSeq - 1;
+
+    for (const item of state.sources) {
+      const { meta, blob } = item;
+      const url = URL.createObjectURL(blob);
+      const source: VideoSource = {
+        id: meta.id,
+        name: meta.name,
+        url,
+        mimeType: meta.mimeType || blob.type || 'video/mp4',
+        duration: Math.max(0, Number.isFinite(meta.duration) ? meta.duration : 0),
+        width: Math.max(0, meta.width || 0),
+        height: Math.max(0, meta.height || 0),
+        metadataLoaded: meta.duration > 0,
+      };
+      this.sources.set(meta.id, source);
+      this.sourceBlobs.set(meta.id, { blob, blobKey: meta.blobKey });
+      const m = /(\d+)$/.exec(meta.id);
+      if (m) {
+        maxSrcSeq = Math.max(maxSrcSeq, Number(m[1]));
+      }
+    }
+
+    for (const sl of state.slices) {
+      const source = this.sources.get(sl.sourceId);
+      if (!source) continue;
+      const config: VideoSliceConfig = {
+        ...sl,
+        startTime: Math.max(0, Number.isFinite(sl.startTime) ? sl.startTime : 0),
+        endTime: Math.max(0, Number.isFinite(sl.endTime) ? sl.endTime : 0),
+        speed: clamp(sl.speed ?? 1.0, 0.25, 4.0),
+        syncBeats: Math.max(0, sl.syncBeats ?? 0),
+        volume: clamp(sl.volume ?? 1.0, 0, 1),
+        opacity: clamp(sl.opacity ?? 0.95, 0.05, 1),
+      };
+      this.createSliceRuntime(source, config, config.endTime <= 0);
+      const m = /(\d+)$/.exec(config.id);
+      if (m) {
+        maxSliceSeq = Math.max(maxSliceSeq, Number(m[1]));
+      }
+    }
+
+    this.nextSourceSeq = maxSrcSeq + 1;
+    this.nextSliceSeq = maxSliceSeq + 1;
     this.notify();
   }
 
@@ -773,9 +907,9 @@ export class VideoTriggerEngine {
           rt.reverseCarry = 0;
           rt.lastReverseSeekMs = now;
           if (nextTime <= start + 0.015) {
-            const isBoomerang =
+            const isLoopingBoomerang =
               rt.config.playMode === 'boomerang' || rt.config.playMode === 'boomerang-gate';
-            if (isBoomerang && this.tapeSpeed > 0) {
+            if (isLoopingBoomerang && this.tapeSpeed > 0) {
               rt.direction = 1;
               rt.lastEffectiveDir = 1;
               this.safeSeek(el, start);
@@ -783,6 +917,9 @@ export class VideoTriggerEngine {
               el.volume = rt.config.volume;
               el.playbackRate = effectiveRate;
               void el.play().catch(() => {});
+            } else if (rt.config.playMode === 'boomerang-oneshot' && this.tapeSpeed > 0) {
+              this.deactivateSlice(rt);
+              changed = true;
             } else if (this.tapeSpeed < 0) {
               // Tape Reverse loops backwards cleanly
               this.safeSeek(el, end);
@@ -836,14 +973,7 @@ export class VideoTriggerEngine {
   }
 
   dispose(): void {
-    for (const rt of this.runtimes.values()) {
-      this.destroyRuntime(rt);
-    }
-    this.runtimes.clear();
-    for (const source of this.sources.values()) {
-      URL.revokeObjectURL(source.url);
-    }
-    this.sources.clear();
+    this.clearInternal();
     this.listeners.clear();
   }
 }
