@@ -1,5 +1,14 @@
 import { OPZ_SILENT_TRACK_MAP, OPZ_TRACK_MAP } from '../midi/opzMapping';
+import type {
+  VideoLoopFitMode,
+  VideoLoopItemConfig,
+  VideoLoopScene,
+  VideoLoopSnapshot,
+  VideoLoopStyle,
+} from '../scenes/VideoLoopScene';
+import type { VisualizerModeId } from '../scenes/VisualizerScene';
 import {
+  AUTOSAVE_LOOPS_ID,
   AUTOSAVE_PRESET_ID,
   VideoPresetStore,
   type VideoPresetSummary,
@@ -11,24 +20,28 @@ import {
   type VideoFitMode,
   type VideoPlayMode,
   type VideoSliceConfig,
-  type VideoSource,
   type VideoTriggerEngine,
 } from '../video/VideoTriggerEngine';
 
-interface SourceDomRefs {
+type DrawerTab = 'triggers' | 'loops';
+
+interface PreviewSourceRefs {
   card: HTMLElement;
   subEl: HTMLElement;
+  shrinkAllBtn: HTMLButtonElement;
   previewVideo: HTMLVideoElement;
   playBtn: HTMLButtonElement;
   scrubber: HTMLInputElement;
   rangeHighlight: HTMLElement;
   timeReadout: HTMLElement;
-  slicesList: HTMLElement;
+  listEl: HTMLElement;
 }
 
 interface SliceDomRefs {
   card: HTMLElement;
   sourceId: string;
+  collapseBtn: HTMLButtonElement;
+  summaryEl: HTMLElement;
   labelInput: HTMLInputElement;
   channelSelect: HTMLSelectElement;
   noteSelect: HTMLSelectElement;
@@ -48,6 +61,24 @@ interface SliceDomRefs {
   fitSelect: HTMLSelectElement;
 }
 
+interface LoopDomRefs {
+  card: HTMLElement;
+  sourceId: string;
+  collapseBtn: HTMLButtonElement;
+  orderBadge: HTMLElement;
+  summaryEl: HTMLElement;
+  labelInput: HTMLInputElement;
+  upBtn: HTMLButtonElement;
+  downBtn: HTMLButtonElement;
+  inInput: HTMLInputElement;
+  outInput: HTMLInputElement;
+  styleSelect: HTMLSelectElement;
+  sweepSelect: HTMLSelectElement;
+  holdSelect: HTMLSelectElement;
+  fitSelect: HTMLSelectElement;
+  muteBtn: HTMLButtonElement;
+}
+
 function formatSeconds(sec: number): string {
   const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
   const mins = Math.floor(safe / 60);
@@ -61,7 +92,24 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function configFingerprint(snap: VideoEngineSnapshot): string {
+function formatBeatsCompact(beats: number): string {
+  if (beats === 0.25) return '¼b';
+  if (beats === 0.5) return '½b';
+  return `${Number(beats.toFixed(2))}b`;
+}
+
+function formatTriggerSummary(slice: VideoSliceConfig): string {
+  const ch = slice.channel === 0 ? 'Any' : `Ch${slice.channel}`;
+  const note = slice.note === null ? '' : `·${formatMidiNote(slice.note).split(' ')[0]}`;
+  return `${ch}${note} · ${slice.startTime.toFixed(1)}–${slice.endTime.toFixed(1)}s`;
+}
+
+function formatLoopSummary(item: VideoLoopItemConfig, orderIndex: number): string {
+  const tag = orderIndex >= 0 ? `#${orderIndex + 1} · ` : '';
+  return `${tag}${item.startTime.toFixed(1)}–${item.endTime.toFixed(1)}s · ${formatBeatsCompact(item.sweepBeats)}×${formatBeatsCompact(item.holdBeats)}`;
+}
+
+function triggerConfigFingerprint(snap: VideoEngineSnapshot): string {
   return JSON.stringify({
     enabled: snap.enabled,
     sources: snap.sources.map((s) => [s.id, s.duration, s.width, s.height]),
@@ -69,19 +117,35 @@ function configFingerprint(snap: VideoEngineSnapshot): string {
   });
 }
 
+function loopConfigFingerprint(snap: VideoLoopSnapshot): string {
+  return JSON.stringify({
+    sources: snap.sources.map((s) => [s.id, s.duration, s.width, s.height]),
+    items: snap.items,
+  });
+}
+
 export class VideoTriggersPanel {
   private readonly engine: VideoTriggerEngine;
+  private readonly loopScene: VideoLoopScene;
+  private readonly getActiveModeId: (() => VisualizerModeId) | undefined;
   private readonly store = new VideoPresetStore();
+
   private readonly drawerEl: HTMLElement;
   private readonly curtainEl: HTMLElement;
   private readonly bodyEl: HTMLElement;
-  private readonly emptyHintEl: HTMLElement;
-  private readonly sourcesContainerEl: HTMLElement;
   private readonly bpmBadgeEl: HTMLElement;
   private readonly enableBtn: HTMLButtonElement;
+  private readonly stopAllBtn: HTMLButtonElement;
+  private readonly tabTriggersBtn: HTMLButtonElement;
+  private readonly tabLoopsBtn: HTMLButtonElement;
+  private readonly triggersPaneEl: HTMLElement;
+  private readonly loopsPaneEl: HTMLElement;
+
+  // Triggers tab elements
+  private readonly emptyHintEl: HTMLElement;
+  private readonly sourcesContainerEl: HTMLElement;
   private readonly fileInputEl: HTMLInputElement;
   private readonly dropzoneEl: HTMLElement;
-
   private readonly presetNameInput: HTMLInputElement;
   private readonly savePresetBtn: HTMLButtonElement;
   private readonly presetSelect: HTMLSelectElement;
@@ -90,21 +154,57 @@ export class VideoTriggersPanel {
   private readonly presetStatusEl: HTMLElement;
   private readonly clearClipsBtn: HTMLButtonElement;
 
-  private readonly sourceDom = new Map<string, SourceDomRefs>();
+  // BG Loops #8 tab elements
+  private readonly loopTransportStatusEl: HTMLElement;
+  private readonly loopPlayBtn: HTMLButtonElement;
+  private readonly loopEmptyHintEl: HTMLElement;
+  private readonly loopSourcesContainerEl: HTMLElement;
+  private readonly loopFileInputEl: HTMLInputElement;
+  private readonly loopDropzoneEl: HTMLElement;
+  private readonly loopPresetNameInput: HTMLInputElement;
+  private readonly loopSavePresetBtn: HTMLButtonElement;
+  private readonly loopPresetSelect: HTMLSelectElement;
+  private readonly loopLoadPresetBtn: HTMLButtonElement;
+  private readonly loopDeletePresetBtn: HTMLButtonElement;
+  private readonly loopPresetStatusEl: HTMLElement;
+  private readonly loopClearBtn: HTMLButtonElement;
+
+  private readonly sourceDom = new Map<string, PreviewSourceRefs>();
   private readonly sliceDom = new Map<string, SliceDomRefs>();
   private readonly selectedSliceBySource = new Map<string, string>();
+  private readonly collapsedSliceIds = new Set<string>();
+
+  private readonly loopSourceDom = new Map<string, PreviewSourceRefs>();
+  private readonly loopDom = new Map<string, LoopDomRefs>();
+  private readonly selectedLoopBySource = new Map<string, string>();
+  private readonly collapsedLoopIds = new Set<string>();
+
   private readonly openListeners = new Set<(open: boolean) => void>();
 
   private presets: VideoPresetSummary[] = [];
+  private loopPresets: VideoPresetSummary[] = [];
+  private activeTab: DrawerTab = 'triggers';
   private openState = false;
   private dragDepth = 0;
-  private persistenceReady = false;
-  private isRestoring = false;
-  private lastConfigFingerprint = '';
-  private autosaveTimer: number | null = null;
 
-  constructor(mountRoot: HTMLElement, engine: VideoTriggerEngine) {
+  private persistenceReady = false;
+  private isRestoringTriggers = false;
+  private isRestoringLoops = false;
+  private lastTriggerFingerprint = '';
+  private lastLoopFingerprint = '';
+  private triggerAutosaveTimer: number | null = null;
+  private loopAutosaveTimer: number | null = null;
+  private transportPollTimer: number | null = null;
+
+  constructor(
+    mountRoot: HTMLElement,
+    engine: VideoTriggerEngine,
+    loopScene: VideoLoopScene,
+    getActiveModeId?: () => VisualizerModeId,
+  ) {
     this.engine = engine;
+    this.loopScene = loopScene;
+    this.getActiveModeId = getActiveModeId;
 
     // Full-window drag-and-drop frosted curtain
     this.curtainEl = document.createElement('div');
@@ -112,7 +212,7 @@ export class VideoTriggersPanel {
     this.curtainEl.innerHTML = `
       <div class="video-drop-curtain-card">
         <p class="video-drop-curtain-title">Drop Video Clips Here</p>
-        <p class="video-drop-curtain-sub">.mp4 · .webm · .mov — map to OP-Z notes &amp; slices</p>
+        <p class="video-drop-curtain-sub">.mp4 · .webm · .mov — Triggers overlay or BG Loops #8</p>
       </div>
     `;
     mountRoot.appendChild(this.curtainEl);
@@ -120,15 +220,16 @@ export class VideoTriggersPanel {
     // Slide-over right-hand drawer
     this.drawerEl = document.createElement('aside');
     this.drawerEl.className = 'video-drawer';
-    this.drawerEl.setAttribute('aria-label', 'Video Triggers Overlay');
+    this.drawerEl.setAttribute('aria-label', 'Video Triggers & Loops');
 
+    // Header
     const header = document.createElement('div');
     header.className = 'video-drawer-header';
 
     const titleGroup = document.createElement('div');
     titleGroup.className = 'video-drawer-title-group';
     titleGroup.innerHTML = `
-      <h2 class="video-drawer-title">Video Triggers</h2>
+      <h2 class="video-drawer-title">Video</h2>
       <span class="video-bpm-badge" id="video-bpm-badge">124 BPM</span>
     `;
     this.bpmBadgeEl = titleGroup.querySelector('#video-bpm-badge')!;
@@ -141,129 +242,93 @@ export class VideoTriggersPanel {
     this.enableBtn.className = 'video-mini-btn active';
     this.enableBtn.id = 'video-enable-btn';
     this.enableBtn.textContent = 'On';
-    this.enableBtn.title = 'Enable or bypass all video overlays';
+    this.enableBtn.title = 'Enable or bypass all video trigger overlays';
     this.enableBtn.addEventListener('click', () => {
       this.engine.setEnabled(!this.engine.getSnapshot().enabled);
     });
 
-    const stopAllBtn = document.createElement('button');
-    stopAllBtn.type = 'button';
-    stopAllBtn.className = 'video-mini-btn';
-    stopAllBtn.id = 'video-stop-all-btn';
-    stopAllBtn.textContent = 'Stop';
-    stopAllBtn.title = 'Stop and hide all active video clips';
-    stopAllBtn.addEventListener('click', () => this.engine.stopAll());
+    this.stopAllBtn = document.createElement('button');
+    this.stopAllBtn.type = 'button';
+    this.stopAllBtn.className = 'video-mini-btn';
+    this.stopAllBtn.id = 'video-stop-all-btn';
+    this.stopAllBtn.textContent = 'Stop';
+    this.stopAllBtn.title = 'Stop and hide all active video trigger clips';
+    this.stopAllBtn.addEventListener('click', () => this.engine.stopAll());
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'video-mini-btn';
     closeBtn.id = 'video-close-btn';
     closeBtn.textContent = '×';
-    closeBtn.title = 'Close Video Triggers panel [V]';
+    closeBtn.title = 'Close Video panel [V]';
     closeBtn.addEventListener('click', () => this.close());
 
-    actions.append(this.enableBtn, stopAllBtn, closeBtn);
+    actions.append(this.enableBtn, this.stopAllBtn, closeBtn);
     header.append(titleGroup, actions);
+
+    // Tab bar
+    const tabBar = document.createElement('div');
+    tabBar.className = 'video-drawer-tabs';
+
+    this.tabTriggersBtn = document.createElement('button');
+    this.tabTriggersBtn.type = 'button';
+    this.tabTriggersBtn.id = 'video-tab-triggers';
+    this.tabTriggersBtn.className = 'video-drawer-tab active';
+    this.tabTriggersBtn.textContent = 'Triggers';
+    this.tabTriggersBtn.addEventListener('click', () => this.setActiveTab('triggers'));
+
+    this.tabLoopsBtn = document.createElement('button');
+    this.tabLoopsBtn.type = 'button';
+    this.tabLoopsBtn.id = 'video-tab-loops';
+    this.tabLoopsBtn.className = 'video-drawer-tab';
+    this.tabLoopsBtn.textContent = 'BG Loops #8';
+    this.tabLoopsBtn.addEventListener('click', () => this.setActiveTab('loops'));
+
+    tabBar.append(this.tabTriggersBtn, this.tabLoopsBtn);
 
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'video-drawer-body';
 
-    const presetsBar = document.createElement('div');
-    presetsBar.className = 'video-presets-bar';
+    // -------- Pane 1: Video Triggers Overlay --------
+    this.triggersPaneEl = document.createElement('div');
+    this.triggersPaneEl.className = 'video-pane';
 
-    const saveRow = document.createElement('div');
-    saveRow.className = 'video-presets-row';
-
-    this.presetNameInput = document.createElement('input');
-    this.presetNameInput.type = 'text';
-    this.presetNameInput.id = 'video-preset-name';
-    this.presetNameInput.className = 'video-input';
-    this.presetNameInput.placeholder = 'Set name (e.g. Live Set 1)';
-    this.presetNameInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        void this.handleSavePreset();
-      }
+    const triggerPresetsBar = this.buildPresetsBar({
+      nameId: 'video-preset-name',
+      namePlaceholder: 'Set name (e.g. Live Set 1)',
+      saveId: 'video-save-btn',
+      selectId: 'video-preset-select',
+      loadId: 'video-load-btn',
+      deleteId: 'video-delete-preset-btn',
+      statusId: 'video-presets-status',
+      clearId: 'video-clear-clips-btn',
+      onSave: () => void this.handleSavePreset(),
+      onLoad: () => void this.handleLoadPreset(),
+      onDelete: () => void this.handleDeletePreset(),
+      onSelectChange: () => {
+        const selected = this.presets.find((p) => p.id === this.presetSelect.value);
+        this.loadPresetBtn.disabled = !selected;
+        this.deletePresetBtn.disabled = !selected;
+        if (selected) this.presetNameInput.value = selected.name;
+      },
+      onClear: () => {
+        this.engine.clearAll();
+        this.setPresetStatus('Cleared current session');
+      },
     });
-
-    this.savePresetBtn = document.createElement('button');
-    this.savePresetBtn.type = 'button';
-    this.savePresetBtn.id = 'video-save-btn';
-    this.savePresetBtn.className = 'video-mini-btn active';
-    this.savePresetBtn.textContent = 'Save';
-    this.savePresetBtn.title = 'Save current clips, cue slices, and mappings in this browser';
-    this.savePresetBtn.addEventListener('click', () => {
-      void this.handleSavePreset();
-    });
-    saveRow.append(this.presetNameInput, this.savePresetBtn);
-
-    const loadRow = document.createElement('div');
-    loadRow.className = 'video-presets-row load-row';
-
-    this.presetSelect = document.createElement('select');
-    this.presetSelect.id = 'video-preset-select';
-    this.presetSelect.className = 'video-select';
-    this.presetSelect.innerHTML = `<option value="">Saved sets (0)</option>`;
-    this.presetSelect.addEventListener('change', () => {
-      const selected = this.presets.find((p) => p.id === this.presetSelect.value);
-      this.loadPresetBtn.disabled = !selected;
-      this.deletePresetBtn.disabled = !selected;
-      if (selected) {
-        this.presetNameInput.value = selected.name;
-      }
-    });
-
-    this.loadPresetBtn = document.createElement('button');
-    this.loadPresetBtn.type = 'button';
-    this.loadPresetBtn.id = 'video-load-btn';
-    this.loadPresetBtn.className = 'video-mini-btn';
-    this.loadPresetBtn.textContent = 'Load';
-    this.loadPresetBtn.disabled = true;
-    this.loadPresetBtn.title = 'Load the selected saved set';
-    this.loadPresetBtn.addEventListener('click', () => {
-      void this.handleLoadPreset();
-    });
-
-    this.deletePresetBtn = document.createElement('button');
-    this.deletePresetBtn.type = 'button';
-    this.deletePresetBtn.id = 'video-delete-preset-btn';
-    this.deletePresetBtn.className = 'video-mini-btn danger';
-    this.deletePresetBtn.textContent = '×';
-    this.deletePresetBtn.disabled = true;
-    this.deletePresetBtn.title = 'Delete the selected saved set';
-    this.deletePresetBtn.addEventListener('click', () => {
-      void this.handleDeletePreset();
-    });
-    loadRow.append(this.presetSelect, this.loadPresetBtn, this.deletePresetBtn);
-
-    const footerRow = document.createElement('div');
-    footerRow.className = 'video-presets-footer';
-
-    this.presetStatusEl = document.createElement('span');
-    this.presetStatusEl.id = 'video-presets-status';
-    this.presetStatusEl.className = 'video-presets-status';
-    this.presetStatusEl.textContent = 'Auto-saves locally in browser';
-
-    this.clearClipsBtn = document.createElement('button');
-    this.clearClipsBtn.type = 'button';
-    this.clearClipsBtn.id = 'video-clear-clips-btn';
-    this.clearClipsBtn.className = 'video-mini-btn danger';
-    this.clearClipsBtn.textContent = 'Clear Clips';
-    this.clearClipsBtn.disabled = true;
-    this.clearClipsBtn.title = 'Remove all loaded clips from the current session';
-    this.clearClipsBtn.addEventListener('click', () => {
-      this.engine.clearAll();
-      this.setPresetStatus('Cleared current session');
-    });
-
-    footerRow.append(this.presetStatusEl, this.clearClipsBtn);
-    presetsBar.append(saveRow, loadRow, footerRow);
+    this.presetNameInput = triggerPresetsBar.nameInput;
+    this.savePresetBtn = triggerPresetsBar.saveBtn;
+    this.presetSelect = triggerPresetsBar.selectEl;
+    this.loadPresetBtn = triggerPresetsBar.loadBtn;
+    this.deletePresetBtn = triggerPresetsBar.deleteBtn;
+    this.presetStatusEl = triggerPresetsBar.statusEl;
+    this.clearClipsBtn = triggerPresetsBar.clearBtn;
 
     this.dropzoneEl = document.createElement('div');
     this.dropzoneEl.className = 'video-dropzone';
     this.dropzoneEl.id = 'video-dropzone';
     this.dropzoneEl.innerHTML = `
-      <p class="video-dropzone-title">+ Drop or click to add video clips</p>
+      <p class="video-dropzone-title">+ Drop or click to add trigger clips</p>
       <p class="video-dropzone-sub">Local .mp4 / .webm / .mov · stays 100% in your browser</p>
     `;
 
@@ -279,25 +344,9 @@ export class VideoTriggersPanel {
         this.fileInputEl.value = '';
       }
     });
-
-    this.dropzoneEl.addEventListener('click', () => this.fileInputEl.click());
-    this.dropzoneEl.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      this.dropzoneEl.classList.add('drag-over');
-    });
-    this.dropzoneEl.addEventListener('dragleave', () => {
-      this.dropzoneEl.classList.remove('drag-over');
-    });
-    this.dropzoneEl.addEventListener('drop', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.dropzoneEl.classList.remove('drag-over');
-      this.dragDepth = 0;
-      this.curtainEl.classList.remove('visible');
-      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        const added = this.engine.addFiles(e.dataTransfer.files);
-        if (added.length > 0) this.open();
-      }
+    this.bindDropzone(this.dropzoneEl, this.fileInputEl, (files) => {
+      const added = this.engine.addFiles(files);
+      if (added.length > 0) this.openTab('triggers');
     });
 
     this.emptyHintEl = document.createElement('div');
@@ -315,18 +364,252 @@ export class VideoTriggersPanel {
     this.sourcesContainerEl.style.flexDirection = 'column';
     this.sourcesContainerEl.style.gap = '10px';
 
-    this.bodyEl.append(
-      presetsBar,
+    this.triggersPaneEl.append(
+      triggerPresetsBar.root,
       this.dropzoneEl,
       this.fileInputEl,
       this.emptyHintEl,
       this.sourcesContainerEl,
     );
-    this.drawerEl.append(header, this.bodyEl);
+
+    // -------- Pane 2: BG Loops #8 --------
+    this.loopsPaneEl = document.createElement('div');
+    this.loopsPaneEl.className = 'video-pane hidden';
+
+    const transportBar = document.createElement('div');
+    transportBar.className = 'video-loop-transport';
+
+    this.loopTransportStatusEl = document.createElement('span');
+    this.loopTransportStatusEl.id = 'loop-transport-status';
+    this.loopTransportStatusEl.className = 'video-loop-transport-status';
+    this.loopTransportStatusEl.textContent = 'Add clips for Visualizer #8';
+
+    const transportActions = document.createElement('div');
+    transportActions.className = 'video-loop-transport-actions';
+
+    this.loopPlayBtn = document.createElement('button');
+    this.loopPlayBtn.type = 'button';
+    this.loopPlayBtn.id = 'loop-play-btn';
+    this.loopPlayBtn.className = 'video-mini-btn';
+    this.loopPlayBtn.textContent = 'Pause';
+    this.loopPlayBtn.title = 'Play / pause preview (OP-Z clock overrides automatically)';
+    this.loopPlayBtn.addEventListener('click', () => this.loopScene.togglePreviewPlay());
+
+    const loopRestartBtn = document.createElement('button');
+    loopRestartBtn.type = 'button';
+    loopRestartBtn.id = 'loop-restart-btn';
+    loopRestartBtn.className = 'video-mini-btn';
+    loopRestartBtn.textContent = 'Restart';
+    loopRestartBtn.title = 'Jump back to Loop 1, Beat 0';
+    loopRestartBtn.addEventListener('click', () => this.loopScene.restartFromStart());
+
+    transportActions.append(this.loopPlayBtn, loopRestartBtn);
+    transportBar.append(this.loopTransportStatusEl, transportActions);
+
+    const loopPresetsBar = this.buildPresetsBar({
+      nameId: 'loop-preset-name',
+      namePlaceholder: 'Loop set name (e.g. Dance Loops)',
+      saveId: 'loop-save-btn',
+      selectId: 'loop-preset-select',
+      loadId: 'loop-load-btn',
+      deleteId: 'loop-delete-preset-btn',
+      statusId: 'loop-presets-status',
+      clearId: 'loop-clear-btn',
+      onSave: () => void this.handleSaveLoopPreset(),
+      onLoad: () => void this.handleLoadLoopPreset(),
+      onDelete: () => void this.handleDeleteLoopPreset(),
+      onSelectChange: () => {
+        const selected = this.loopPresets.find((p) => p.id === this.loopPresetSelect.value);
+        this.loopLoadPresetBtn.disabled = !selected;
+        this.loopDeletePresetBtn.disabled = !selected;
+        if (selected) this.loopPresetNameInput.value = selected.name;
+      },
+      onClear: () => {
+        this.loopScene.clearAll();
+        this.setLoopPresetStatus('Cleared loop sequence');
+      },
+    });
+    this.loopPresetNameInput = loopPresetsBar.nameInput;
+    this.loopSavePresetBtn = loopPresetsBar.saveBtn;
+    this.loopPresetSelect = loopPresetsBar.selectEl;
+    this.loopLoadPresetBtn = loopPresetsBar.loadBtn;
+    this.loopDeletePresetBtn = loopPresetsBar.deleteBtn;
+    this.loopPresetStatusEl = loopPresetsBar.statusEl;
+    this.loopClearBtn = loopPresetsBar.clearBtn;
+
+    this.loopDropzoneEl = document.createElement('div');
+    this.loopDropzoneEl.className = 'video-dropzone';
+    this.loopDropzoneEl.id = 'loop-dropzone';
+    this.loopDropzoneEl.innerHTML = `
+      <p class="video-dropzone-title">+ Drop or click to add BG loop videos</p>
+      <p class="video-dropzone-sub">Visualizer #8 · beat-synced boomerang background sequence</p>
+    `;
+
+    this.loopFileInputEl = document.createElement('input');
+    this.loopFileInputEl.type = 'file';
+    this.loopFileInputEl.id = 'loop-file-input';
+    this.loopFileInputEl.accept = 'video/*,.mp4,.webm,.mov,.m4v,.ogv,.mkv';
+    this.loopFileInputEl.multiple = true;
+    this.loopFileInputEl.className = 'hidden';
+    this.loopFileInputEl.addEventListener('change', () => {
+      if (this.loopFileInputEl.files && this.loopFileInputEl.files.length > 0) {
+        this.loopScene.addFiles(this.loopFileInputEl.files);
+        this.loopFileInputEl.value = '';
+      }
+    });
+    this.bindDropzone(this.loopDropzoneEl, this.loopFileInputEl, (files) => {
+      const added = this.loopScene.addFiles(files);
+      if (added.length > 0) this.openTab('loops');
+    });
+
+    this.loopEmptyHintEl = document.createElement('div');
+    this.loopEmptyHintEl.className = 'video-empty-hint';
+    this.loopEmptyHintEl.innerHTML = `
+      <strong>Dancing Loop Sequencer (Visualizer #8):</strong>
+      <ul>
+        <li>Add videos and mark multiple In/Out loop points with <strong>+ Add Loop</strong>.</li>
+        <li>Set <strong>Bounce</strong> (beats per forward/back pass) and <strong>Play For</strong> (beats before advancing to the next loop).</li>
+        <li>Pressing Play on your OP-Z (or <strong>Space</strong>) locks strictly to <strong>Loop #1 · Beat 0</strong>; Video Triggers still layer cleanly on top.</li>
+      </ul>
+    `;
+
+    this.loopSourcesContainerEl = document.createElement('div');
+    this.loopSourcesContainerEl.style.display = 'flex';
+    this.loopSourcesContainerEl.style.flexDirection = 'column';
+    this.loopSourcesContainerEl.style.gap = '10px';
+
+    this.loopsPaneEl.append(
+      transportBar,
+      loopPresetsBar.root,
+      this.loopDropzoneEl,
+      this.loopFileInputEl,
+      this.loopEmptyHintEl,
+      this.loopSourcesContainerEl,
+    );
+
+    this.bodyEl.append(this.triggersPaneEl, this.loopsPaneEl);
+    this.drawerEl.append(header, tabBar, this.bodyEl);
     mountRoot.appendChild(this.drawerEl);
 
     this.bindWindowDragDrop();
-    this.engine.onChange((snap) => this.syncFromEngine(snap));
+    this.engine.onChange((snap) => this.syncTriggersFromEngine(snap));
+    this.loopScene.onChange((snap) => this.syncLoopsFromScene(snap));
+  }
+
+  private buildPresetsBar(opts: {
+    nameId: string;
+    namePlaceholder: string;
+    saveId: string;
+    selectId: string;
+    loadId: string;
+    deleteId: string;
+    statusId: string;
+    clearId: string;
+    onSave: () => void;
+    onLoad: () => void;
+    onDelete: () => void;
+    onSelectChange: () => void;
+    onClear: () => void;
+  }) {
+    const root = document.createElement('div');
+    root.className = 'video-presets-bar';
+
+    const saveRow = document.createElement('div');
+    saveRow.className = 'video-presets-row';
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.id = opts.nameId;
+    nameInput.className = 'video-input';
+    nameInput.placeholder = opts.namePlaceholder;
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        opts.onSave();
+      }
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.id = opts.saveId;
+    saveBtn.className = 'video-mini-btn active';
+    saveBtn.textContent = 'Save';
+    saveBtn.title = 'Save clips and settings locally in this browser';
+    saveBtn.addEventListener('click', opts.onSave);
+    saveRow.append(nameInput, saveBtn);
+
+    const loadRow = document.createElement('div');
+    loadRow.className = 'video-presets-row load-row';
+
+    const selectEl = document.createElement('select');
+    selectEl.id = opts.selectId;
+    selectEl.className = 'video-select';
+    selectEl.innerHTML = `<option value="">Saved sets (0)</option>`;
+    selectEl.addEventListener('change', opts.onSelectChange);
+
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.id = opts.loadId;
+    loadBtn.className = 'video-mini-btn';
+    loadBtn.textContent = 'Load';
+    loadBtn.disabled = true;
+    loadBtn.addEventListener('click', opts.onLoad);
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.id = opts.deleteId;
+    deleteBtn.className = 'video-mini-btn danger';
+    deleteBtn.textContent = '×';
+    deleteBtn.disabled = true;
+    deleteBtn.title = 'Delete selected saved set';
+    deleteBtn.addEventListener('click', opts.onDelete);
+    loadRow.append(selectEl, loadBtn, deleteBtn);
+
+    const footerRow = document.createElement('div');
+    footerRow.className = 'video-presets-footer';
+
+    const statusEl = document.createElement('span');
+    statusEl.id = opts.statusId;
+    statusEl.className = 'video-presets-status';
+    statusEl.textContent = 'Auto-saves locally in browser';
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.id = opts.clearId;
+    clearBtn.className = 'video-mini-btn danger';
+    clearBtn.textContent = 'Clear Clips';
+    clearBtn.disabled = true;
+    clearBtn.addEventListener('click', opts.onClear);
+
+    footerRow.append(statusEl, clearBtn);
+    root.append(saveRow, loadRow, footerRow);
+
+    return { root, nameInput, saveBtn, selectEl, loadBtn, deleteBtn, statusEl, clearBtn };
+  }
+
+  private bindDropzone(
+    dropzone: HTMLElement,
+    fileInput: HTMLInputElement,
+    onFiles: (files: FileList) => void,
+  ): void {
+    dropzone.addEventListener('click', () => fileInput.click());
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('drag-over');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('drag-over');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.remove('drag-over');
+      this.dragDepth = 0;
+      this.curtainEl.classList.remove('visible');
+      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        onFiles(e.dataTransfer.files);
+      }
+    });
   }
 
   private bindWindowDragDrop(): void {
@@ -362,18 +645,47 @@ export class VideoTriggersPanel {
       this.dragDepth = 0;
       this.curtainEl.classList.remove('visible');
       this.dropzoneEl.classList.remove('drag-over');
+      this.loopDropzoneEl.classList.remove('drag-over');
       if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        const added = this.engine.addFiles(e.dataTransfer.files);
-        if (added.length > 0) this.open();
+        const dropToLoops =
+          (this.openState && this.activeTab === 'loops') ||
+          (!this.openState && this.getActiveModeId?.() === 'videoloops');
+        if (dropToLoops) {
+          const added = this.loopScene.addFiles(e.dataTransfer.files);
+          if (added.length > 0) this.openTab('loops');
+        } else {
+          const added = this.engine.addFiles(e.dataTransfer.files);
+          if (added.length > 0) this.openTab('triggers');
+        }
       }
     });
   }
+
+  // ---- Drawer Open / Tabs / Polling ----
 
   open(): void {
     if (this.openState) return;
     this.openState = true;
     this.drawerEl.classList.add('open');
+    this.syncTransportPoll();
     this.notifyOpenChange();
+  }
+
+  openTab(tab: DrawerTab): void {
+    this.setActiveTab(tab);
+    this.open();
+  }
+
+  setActiveTab(tab: DrawerTab): void {
+    this.activeTab = tab;
+    const isLoops = tab === 'loops';
+    this.tabTriggersBtn.classList.toggle('active', !isLoops);
+    this.tabLoopsBtn.classList.toggle('active', isLoops);
+    this.triggersPaneEl.classList.toggle('hidden', isLoops);
+    this.loopsPaneEl.classList.toggle('hidden', !isLoops);
+    this.enableBtn.classList.toggle('hidden', isLoops);
+    this.stopAllBtn.classList.toggle('hidden', isLoops);
+    this.syncTransportPoll();
   }
 
   close(): void {
@@ -381,6 +693,7 @@ export class VideoTriggersPanel {
     this.openState = false;
     this.drawerEl.classList.remove('open');
     this.engine.cancelMidiLearn();
+    this.syncTransportPoll();
     this.notifyOpenChange();
   }
 
@@ -405,30 +718,86 @@ export class VideoTriggersPanel {
     }
   }
 
+  private syncTransportPoll(): void {
+    const shouldPoll = this.openState && this.activeTab === 'loops';
+    if (shouldPoll && this.transportPollTimer === null) {
+      this.updateLoopTransportReadout();
+      this.transportPollTimer = window.setInterval(() => this.updateLoopTransportReadout(), 120);
+    } else if (!shouldPoll && this.transportPollTimer !== null) {
+      window.clearInterval(this.transportPollTimer);
+      this.transportPollTimer = null;
+    }
+  }
+
+  private updateLoopTransportReadout(): void {
+    const info = this.loopScene.getTransportInfo();
+    this.bpmBadgeEl.textContent = `${info.currentBpm} BPM`;
+    if (info.totalItems === 0) {
+      this.loopTransportStatusEl.textContent = 'Add clips for Visualizer #8';
+      this.loopPlayBtn.textContent = info.transportState === 'preview' ? 'Pause' : 'Play';
+      return;
+    }
+    const dirArrow = info.direction === 1 ? '→' : '←';
+    const syncLabel =
+      info.transportState === 'midi-playing'
+        ? 'OP-Z Sync'
+        : info.transportState === 'midi-stopped'
+          ? 'Stopped'
+          : info.transportState === 'paused'
+            ? 'Paused'
+            : 'Preview';
+    this.loopTransportStatusEl.textContent = `Loop ${Math.max(1, info.activeIndex + 1)}/${info.totalItems} ${dirArrow} Beat ${info.localBeat.toFixed(1)}/${info.holdBeats} · ${syncLabel}`;
+    this.loopPlayBtn.textContent =
+      info.transportState === 'preview' || info.transportState === 'midi-playing'
+        ? 'Pause'
+        : 'Play';
+  }
+
+  // ---- IndexedDB Persistence ----
+
   async initPersistence(): Promise<void> {
     if (!this.store.isAvailable()) {
       this.setPresetStatus('Local save unavailable');
+      this.setLoopPresetStatus('Local save unavailable');
       return;
     }
     try {
-      await this.refreshPresetList();
-      const autosaved = await this.store.loadPreset(AUTOSAVE_PRESET_ID);
-      if (autosaved && autosaved.state.sources.length > 0) {
-        this.isRestoring = true;
+      await Promise.all([this.refreshPresetList(), this.refreshLoopPresetList()]);
+
+      const autosavedTriggers = await this.store.loadPreset(AUTOSAVE_PRESET_ID);
+      if (autosavedTriggers && autosavedTriggers.state.sources.length > 0) {
+        this.isRestoringTriggers = true;
         try {
-          this.engine.restoreState(autosaved.state);
-          this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+          this.engine.restoreState(autosavedTriggers.state);
+          this.lastTriggerFingerprint = triggerConfigFingerprint(this.engine.getSnapshot());
         } finally {
-          this.isRestoring = false;
+          this.isRestoringTriggers = false;
         }
-        const n = autosaved.state.slices.length;
+        const n = autosavedTriggers.state.slices.length;
         this.setPresetStatus(`Restored last session · ${n} ${n === 1 ? 'slice' : 'slices'}`);
       } else {
-        this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+        this.lastTriggerFingerprint = triggerConfigFingerprint(this.engine.getSnapshot());
       }
+
+      const autosavedLoops = await this.store.loadLoopPreset(AUTOSAVE_LOOPS_ID);
+      if (autosavedLoops && autosavedLoops.state.sources.length > 0) {
+        this.isRestoringLoops = true;
+        try {
+          this.loopScene.restoreState(autosavedLoops.state);
+          this.lastLoopFingerprint = loopConfigFingerprint(this.loopScene.getSnapshot());
+        } finally {
+          this.isRestoringLoops = false;
+        }
+        const n = autosavedLoops.state.items.length;
+        this.setLoopPresetStatus(`Restored last session · ${n} ${n === 1 ? 'loop' : 'loops'}`);
+      } else {
+        this.lastLoopFingerprint = loopConfigFingerprint(this.loopScene.getSnapshot());
+      }
+
       this.persistenceReady = true;
     } catch {
       this.setPresetStatus('Local save unavailable');
+      this.setLoopPresetStatus('Local save unavailable');
     }
   }
 
@@ -437,39 +806,90 @@ export class VideoTriggersPanel {
     this.presetStatusEl.title = msg;
   }
 
-  private async refreshPresetList(selectId?: string): Promise<void> {
-    this.presets = await this.store.listPresets();
-    const targetVal = selectId ?? this.presetSelect.value;
-    this.presetSelect.innerHTML = '';
+  private setLoopPresetStatus(msg: string): void {
+    this.loopPresetStatusEl.textContent = msg;
+    this.loopPresetStatusEl.title = msg;
+  }
+
+  private populatePresetDropdown(
+    selectEl: HTMLSelectElement,
+    loadBtn: HTMLButtonElement,
+    deleteBtn: HTMLButtonElement,
+    list: VideoPresetSummary[],
+    itemNounSingular: string,
+    itemNounPlural: string,
+    selectId?: string,
+  ): void {
+    const targetVal = selectId ?? selectEl.value;
+    selectEl.innerHTML = '';
 
     const placeholder = document.createElement('option');
     placeholder.value = '';
-    placeholder.textContent = `Saved sets (${this.presets.length})`;
-    this.presetSelect.appendChild(placeholder);
+    placeholder.textContent = `Saved sets (${list.length})`;
+    selectEl.appendChild(placeholder);
 
-    for (const p of this.presets) {
+    for (const p of list) {
       const opt = document.createElement('option');
       opt.value = p.id;
-      opt.textContent = `${p.name} · ${p.sliceCount} ${p.sliceCount === 1 ? 'slice' : 'slices'} (${formatBytes(p.totalBytes)})`;
-      this.presetSelect.appendChild(opt);
+      const noun = p.sliceCount === 1 ? itemNounSingular : itemNounPlural;
+      opt.textContent = `${p.name} · ${p.sliceCount} ${noun} (${formatBytes(p.totalBytes)})`;
+      selectEl.appendChild(opt);
     }
 
-    const exists = this.presets.some((p) => p.id === targetVal);
-    this.presetSelect.value = exists ? targetVal : '';
-    this.loadPresetBtn.disabled = !exists;
-    this.deletePresetBtn.disabled = !exists;
+    const exists = list.some((p) => p.id === targetVal);
+    selectEl.value = exists ? targetVal : '';
+    loadBtn.disabled = !exists;
+    deleteBtn.disabled = !exists;
   }
 
-  private scheduleAutosave(): void {
-    if (!this.persistenceReady || this.isRestoring) return;
-    if (this.autosaveTimer !== null) {
-      window.clearTimeout(this.autosaveTimer);
+  private async refreshPresetList(selectId?: string): Promise<void> {
+    this.presets = await this.store.listPresets();
+    this.populatePresetDropdown(
+      this.presetSelect,
+      this.loadPresetBtn,
+      this.deletePresetBtn,
+      this.presets,
+      'slice',
+      'slices',
+      selectId,
+    );
+  }
+
+  private async refreshLoopPresetList(selectId?: string): Promise<void> {
+    this.loopPresets = await this.store.listLoopPresets();
+    this.populatePresetDropdown(
+      this.loopPresetSelect,
+      this.loopLoadPresetBtn,
+      this.loopDeletePresetBtn,
+      this.loopPresets,
+      'loop',
+      'loops',
+      selectId,
+    );
+  }
+
+  private scheduleTriggerAutosave(): void {
+    if (!this.persistenceReady || this.isRestoringTriggers) return;
+    if (this.triggerAutosaveTimer !== null) {
+      window.clearTimeout(this.triggerAutosaveTimer);
     }
-    this.autosaveTimer = window.setTimeout(() => {
-      this.autosaveTimer = null;
-      const state = this.engine.exportState();
-      void this.store.saveAutosave(state).catch(() => {
+    this.triggerAutosaveTimer = window.setTimeout(() => {
+      this.triggerAutosaveTimer = null;
+      void this.store.saveAutosave(this.engine.exportState()).catch(() => {
         this.setPresetStatus('Auto-save failed (storage full?)');
+      });
+    }, 700);
+  }
+
+  private scheduleLoopAutosave(): void {
+    if (!this.persistenceReady || this.isRestoringLoops) return;
+    if (this.loopAutosaveTimer !== null) {
+      window.clearTimeout(this.loopAutosaveTimer);
+    }
+    this.loopAutosaveTimer = window.setTimeout(() => {
+      this.loopAutosaveTimer = null;
+      void this.store.saveLoopAutosave(this.loopScene.exportState()).catch(() => {
+        this.setLoopPresetStatus('Auto-save failed (storage full?)');
       });
     }, 700);
   }
@@ -484,19 +904,16 @@ export class VideoTriggersPanel {
       this.setPresetStatus('Add at least one clip before saving');
       return;
     }
-
     const selected = this.presets.find((p) => p.id === this.presetSelect.value);
     const typed = this.presetNameInput.value.trim();
     const name = typed || selected?.name || `Set ${this.presets.length + 1}`;
-    const existingMatch = this.presets.find(
-      (p) => p.name.toLowerCase() === name.toLowerCase(),
-    );
+    const existingMatch = this.presets.find((p) => p.name.toLowerCase() === name.toLowerCase());
 
     this.savePresetBtn.disabled = true;
     try {
       const saved = await this.store.savePreset(name, state, existingMatch?.id);
       await this.store.saveAutosave(state);
-      this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+      this.lastTriggerFingerprint = triggerConfigFingerprint(this.engine.getSnapshot());
       await this.refreshPresetList(saved.id);
       this.presetNameInput.value = saved.name;
       this.setPresetStatus(
@@ -520,12 +937,12 @@ export class VideoTriggersPanel {
         await this.refreshPresetList('');
         return;
       }
-      this.isRestoring = true;
+      this.isRestoringTriggers = true;
       try {
         this.engine.restoreState(loaded.state);
-        this.lastConfigFingerprint = configFingerprint(this.engine.getSnapshot());
+        this.lastTriggerFingerprint = triggerConfigFingerprint(this.engine.getSnapshot());
       } finally {
-        this.isRestoring = false;
+        this.isRestoringTriggers = false;
       }
       await this.store.saveAutosave(this.engine.exportState());
       const n = loaded.state.slices.length;
@@ -556,185 +973,110 @@ export class VideoTriggersPanel {
     }
   }
 
-  private syncFromEngine(snap: VideoEngineSnapshot): void {
-    this.bpmBadgeEl.textContent = `${snap.currentBpm} BPM`;
-    this.enableBtn.textContent = snap.enabled ? 'On' : 'Bypass';
-    this.enableBtn.classList.toggle('active', snap.enabled);
-    this.emptyHintEl.classList.toggle('hidden', snap.sources.length > 0);
-    this.clearClipsBtn.disabled = snap.sources.length === 0;
-
-    if (this.persistenceReady && !this.isRestoring) {
-      const fp = configFingerprint(snap);
-      if (fp !== this.lastConfigFingerprint) {
-        this.lastConfigFingerprint = fp;
-        this.scheduleAutosave();
-      }
+  private async handleSaveLoopPreset(): Promise<void> {
+    if (!this.store.isAvailable()) {
+      this.setLoopPresetStatus('Local save unavailable');
+      return;
     }
-
-    const activeSourceIds = new Set(snap.sources.map((s) => s.id));
-    const activeSliceIds = new Set(snap.slices.map((sl) => sl.id));
-    const playingSet = new Set(snap.activeSliceIds);
-
-    // 1. Remove deleted slices
-    for (const [sliceId, refs] of Array.from(this.sliceDom.entries())) {
-      if (!activeSliceIds.has(sliceId)) {
-        refs.card.remove();
-        this.sliceDom.delete(sliceId);
-      }
+    const state = this.loopScene.exportState();
+    if (state.sources.length === 0) {
+      this.setLoopPresetStatus('Add at least one clip before saving');
+      return;
     }
+    const selected = this.loopPresets.find((p) => p.id === this.loopPresetSelect.value);
+    const typed = this.loopPresetNameInput.value.trim();
+    const name = typed || selected?.name || `Loops ${this.loopPresets.length + 1}`;
+    const existingMatch = this.loopPresets.find(
+      (p) => p.name.toLowerCase() === name.toLowerCase(),
+    );
 
-    // 2. Remove deleted sources
-    for (const [sourceId, refs] of Array.from(this.sourceDom.entries())) {
-      if (!activeSourceIds.has(sourceId)) {
-        refs.previewVideo.pause();
-        refs.previewVideo.removeAttribute('src');
-        refs.previewVideo.load();
-        refs.card.remove();
-        this.sourceDom.delete(sourceId);
-        this.selectedSliceBySource.delete(sourceId);
-      }
-    }
-
-    // 3. Add any new sources
-    for (const source of snap.sources) {
-      if (!this.sourceDom.has(source.id)) {
-        const refs = this.createSourceCard(source);
-        this.sourceDom.set(source.id, refs);
-        this.sourcesContainerEl.appendChild(refs.card);
-      }
-    }
-
-    // 4. Add any new slices into their parent source's list
-    for (const slice of snap.slices) {
-      if (!this.sliceDom.has(slice.id)) {
-        const srcRefs = this.sourceDom.get(slice.sourceId);
-        if (srcRefs) {
-          const refs = this.createSliceCard(slice);
-          this.sliceDom.set(slice.id, refs);
-          srcRefs.slicesList.appendChild(refs.card);
-          if (!this.selectedSliceBySource.has(slice.sourceId)) {
-            this.selectedSliceBySource.set(slice.sourceId, slice.id);
-          }
-        }
-      }
-    }
-
-    // 5. Ensure every source points to a valid selected slice
-    for (const source of snap.sources) {
-      const sel = this.selectedSliceBySource.get(source.id);
-      if (!sel || !activeSliceIds.has(sel)) {
-        const firstSlice = snap.slices.find((sl) => sl.sourceId === source.id);
-        if (firstSlice) {
-          this.selectedSliceBySource.set(source.id, firstSlice.id);
-        } else {
-          this.selectedSliceBySource.delete(source.id);
-        }
-      }
-    }
-
-    // 6. Lightweight state sync (never rebuilds preview <video> or disrupts focused inputs)
-    const activeEl = document.activeElement;
-    for (const slice of snap.slices) {
-      const refs = this.sliceDom.get(slice.id);
-      if (!refs) continue;
-      const isSelected = this.selectedSliceBySource.get(slice.sourceId) === slice.id;
-      const isPlaying = playingSet.has(slice.id);
-      const isLearning = snap.midiLearnSliceId === slice.id;
-
-      refs.card.classList.toggle('selected', isSelected);
-      refs.card.classList.toggle('playing', isPlaying);
-      refs.learnBtn.classList.toggle('learning', isLearning);
-      refs.learnBtn.textContent = isLearning ? 'Hit Key/Pad…' : 'Learn';
-
-      if (activeEl !== refs.labelInput) {
-        refs.labelInput.value = slice.label;
-      }
-      if (activeEl !== refs.channelSelect) {
-        refs.channelSelect.value = String(slice.channel);
-      }
-      if (activeEl !== refs.noteSelect) {
-        refs.noteSelect.value = slice.note === null ? '' : String(slice.note);
-      }
-      if (activeEl !== refs.inInput) {
-        refs.inInput.value = slice.startTime.toFixed(2);
-      }
-      if (activeEl !== refs.outInput) {
-        refs.outInput.value = slice.endTime.toFixed(2);
-      }
-      if (activeEl !== refs.modeSelect) {
-        refs.modeSelect.value = slice.playMode;
-      }
-      if (activeEl !== refs.syncSelect) {
-        refs.syncSelect.value = String(slice.syncBeats);
-      }
-      if (activeEl !== refs.speedSlider) {
-        refs.speedSlider.value = String(slice.speed);
-      }
-      refs.speedSlider.disabled = slice.syncBeats > 0;
-      refs.speedVal.textContent = slice.syncBeats > 0 ? 'SYNC' : `${slice.speed.toFixed(2)}×`;
-
-      refs.muteBtn.textContent = slice.muted ? '🔇 Mute' : '🔊 On';
-      refs.muteBtn.classList.toggle('active', !slice.muted);
-
-      if (activeEl !== refs.volSlider) {
-        refs.volSlider.value = String(Math.round(slice.volume * 100));
-      }
-      refs.volVal.textContent = `${Math.round(slice.volume * 100)}%`;
-
-      if (activeEl !== refs.opacitySlider) {
-        refs.opacitySlider.value = String(Math.round(slice.opacity * 100));
-      }
-      refs.opacityVal.textContent = `${Math.round(slice.opacity * 100)}%`;
-
-      if (activeEl !== refs.blendSelect) {
-        refs.blendSelect.value = slice.blendMode;
-      }
-      if (activeEl !== refs.fitSelect) {
-        refs.fitSelect.value = slice.fitMode;
-      }
-    }
-
-    for (const source of snap.sources) {
-      this.syncSourcePreviewMeta(source, snap.slices);
+    this.loopSavePresetBtn.disabled = true;
+    try {
+      const saved = await this.store.saveLoopPreset(name, state, existingMatch?.id);
+      await this.store.saveLoopAutosave(state);
+      this.lastLoopFingerprint = loopConfigFingerprint(this.loopScene.getSnapshot());
+      await this.refreshLoopPresetList(saved.id);
+      this.loopPresetNameInput.value = saved.name;
+      this.setLoopPresetStatus(
+        `Saved "${saved.name}" · ${saved.sliceCount} ${saved.sliceCount === 1 ? 'loop' : 'loops'} (${formatBytes(saved.totalBytes)})`,
+      );
+    } catch {
+      this.setLoopPresetStatus('Save failed (storage quota exceeded?)');
+    } finally {
+      this.loopSavePresetBtn.disabled = false;
     }
   }
 
-  private syncSourcePreviewMeta(source: VideoSource, allSlices: VideoSliceConfig[]): void {
-    const refs = this.sourceDom.get(source.id);
-    if (!refs) return;
-
-    const count = allSlices.filter((s) => s.sourceId === source.id).length;
-    const dim = source.width > 0 && source.height > 0 ? ` · ${source.width}×${source.height}` : '';
-    const durStr = source.duration > 0 ? formatSeconds(source.duration) : 'Loading…';
-    refs.subEl.textContent = `${durStr}${dim} · ${count} ${count === 1 ? 'slice' : 'slices'}`;
-
-    const dur = source.duration > 0 ? source.duration : Math.max(1, refs.previewVideo.duration || 0);
-    if (Number.isFinite(dur) && dur > 0) {
-      refs.scrubber.max = dur.toFixed(3);
-    }
-    const cur = Number.isFinite(refs.previewVideo.currentTime) ? refs.previewVideo.currentTime : 0;
-    refs.timeReadout.textContent = `${formatSeconds(cur)} / ${source.duration > 0 ? formatSeconds(source.duration) : '…'}`;
-
-    const selectedId = this.selectedSliceBySource.get(source.id);
-    const selSlice = allSlices.find((s) => s.id === selectedId);
-    if (selSlice && source.duration > 0) {
-      const startPct = Math.max(0, Math.min(100, (selSlice.startTime / source.duration) * 100));
-      const endTime = selSlice.endTime > selSlice.startTime ? selSlice.endTime : source.duration;
-      const endPct = Math.max(startPct, Math.min(100, (endTime / source.duration) * 100));
-      refs.rangeHighlight.style.left = `${startPct.toFixed(2)}%`;
-      refs.rangeHighlight.style.width = `${Math.max(1.5, endPct - startPct).toFixed(2)}%`;
-      refs.rangeHighlight.style.opacity = '0.85';
-    } else {
-      refs.rangeHighlight.style.left = '0%';
-      refs.rangeHighlight.style.width = '0%';
-      refs.rangeHighlight.style.opacity = '0';
+  private async handleLoadLoopPreset(): Promise<void> {
+    const id = this.loopPresetSelect.value;
+    if (!id) return;
+    this.loopLoadPresetBtn.disabled = true;
+    try {
+      const loaded = await this.store.loadLoopPreset(id);
+      if (!loaded) {
+        this.setLoopPresetStatus('Could not load saved loop set');
+        await this.refreshLoopPresetList('');
+        return;
+      }
+      this.isRestoringLoops = true;
+      try {
+        this.loopScene.restoreState(loaded.state);
+        this.lastLoopFingerprint = loopConfigFingerprint(this.loopScene.getSnapshot());
+      } finally {
+        this.isRestoringLoops = false;
+      }
+      await this.store.saveLoopAutosave(this.loopScene.exportState());
+      const n = loaded.state.items.length;
+      this.setLoopPresetStatus(`Loaded "${loaded.name}" · ${n} ${n === 1 ? 'loop' : 'loops'}`);
+    } catch {
+      this.setLoopPresetStatus('Failed to load saved loop set');
+    } finally {
+      this.loopLoadPresetBtn.disabled = !this.loopPresets.some(
+        (p) => p.id === this.loopPresetSelect.value,
+      );
     }
   }
 
-  private createSourceCard(source: VideoSource): SourceDomRefs {
+  private async handleDeleteLoopPreset(): Promise<void> {
+    const id = this.loopPresetSelect.value;
+    const selected = this.loopPresets.find((p) => p.id === id);
+    if (!id || !selected) return;
+    this.loopDeletePresetBtn.disabled = true;
+    try {
+      await this.store.deletePreset(id);
+      await this.refreshLoopPresetList('');
+      if (this.loopPresetNameInput.value.trim() === selected.name) {
+        this.loopPresetNameInput.value = '';
+      }
+      this.setLoopPresetStatus(`Deleted "${selected.name}"`);
+    } catch {
+      this.setLoopPresetStatus('Failed to delete saved loop set');
+    } finally {
+      this.loopDeletePresetBtn.disabled = !this.loopPresets.some(
+        (p) => p.id === this.loopPresetSelect.value,
+      );
+    }
+  }
+
+  // ---- Shared Preview Source Card Builder ----
+
+  private createPreviewSourceCard(opts: {
+    sourceId: string;
+    name: string;
+    url: string;
+    addLabel: string;
+    addTitle: string;
+    removeTitle: string;
+    onAdd: () => void;
+    onRemove: () => void;
+    onToggleShrinkAll: () => void;
+    onSetIn: (t: number) => void;
+    onSetOut: (t: number) => void;
+    getDuration: () => number;
+  }): PreviewSourceRefs {
     const card = document.createElement('section');
     card.className = 'video-source-card';
-    card.dataset.sourceId = source.id;
+    card.dataset.sourceId = opts.sourceId;
 
     const header = document.createElement('div');
     header.className = 'video-source-header';
@@ -743,8 +1085,8 @@ export class VideoTriggersPanel {
     meta.className = 'video-source-meta';
     const nameEl = document.createElement('div');
     nameEl.className = 'video-source-name';
-    nameEl.textContent = source.name;
-    nameEl.title = source.name;
+    nameEl.textContent = opts.name;
+    nameEl.title = opts.name;
     const subEl = document.createElement('div');
     subEl.className = 'video-source-sub';
     subEl.textContent = 'Loading…';
@@ -753,36 +1095,36 @@ export class VideoTriggersPanel {
     const actions = document.createElement('div');
     actions.className = 'video-source-actions';
 
-    const addSliceBtn = document.createElement('button');
-    addSliceBtn.type = 'button';
-    addSliceBtn.className = 'video-mini-btn';
-    addSliceBtn.textContent = '+ Add Slice';
-    addSliceBtn.title = 'Add another Start/End cue slice from this same video';
-    addSliceBtn.addEventListener('click', () => {
-      const created = this.engine.addSlice(source.id);
-      if (created) {
-        this.selectedSliceBySource.set(source.id, created.id);
-        this.syncFromEngine(this.engine.getSnapshot());
-      }
-    });
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'video-mini-btn';
+    addBtn.textContent = opts.addLabel;
+    addBtn.title = opts.addTitle;
+    addBtn.addEventListener('click', opts.onAdd);
+
+    const shrinkAllBtn = document.createElement('button');
+    shrinkAllBtn.type = 'button';
+    shrinkAllBtn.className = 'video-mini-btn video-shrink-all-btn';
+    shrinkAllBtn.textContent = 'Shrink';
+    shrinkAllBtn.title = 'Shrink or expand all items under this clip';
+    shrinkAllBtn.addEventListener('click', opts.onToggleShrinkAll);
 
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
     removeBtn.className = 'video-mini-btn danger';
     removeBtn.textContent = '×';
-    removeBtn.title = 'Remove this video source and all its slices';
-    removeBtn.addEventListener('click', () => this.engine.removeSource(source.id));
+    removeBtn.title = opts.removeTitle;
+    removeBtn.addEventListener('click', opts.onRemove);
 
-    actions.append(addSliceBtn, removeBtn);
+    actions.append(addBtn, shrinkAllBtn, removeBtn);
     header.append(meta, actions);
 
-    // Interactive Cue Preview & In/Out scrubber
     const previewWrap = document.createElement('div');
     previewWrap.className = 'video-preview-wrap';
 
     const previewVideo = document.createElement('video');
     previewVideo.className = 'video-preview-el';
-    previewVideo.src = source.url;
+    previewVideo.src = opts.url;
     previewVideo.muted = true;
     previewVideo.playsInline = true;
     previewVideo.preload = 'metadata';
@@ -835,22 +1177,18 @@ export class VideoTriggersPanel {
     setInBtn.type = 'button';
     setInBtn.className = 'video-mini-btn';
     setInBtn.textContent = 'Set In';
-    setInBtn.title = 'Set selected slice Start time to preview playhead';
+    setInBtn.title = 'Set selected Start time to preview playhead';
     setInBtn.addEventListener('click', () => {
-      const selId = this.selectedSliceBySource.get(source.id);
-      if (!selId) return;
-      this.engine.updateSlice(selId, { startTime: Number(previewVideo.currentTime.toFixed(2)) });
+      opts.onSetIn(Number(previewVideo.currentTime.toFixed(2)));
     });
 
     const setOutBtn = document.createElement('button');
     setOutBtn.type = 'button';
     setOutBtn.className = 'video-mini-btn';
     setOutBtn.textContent = 'Set Out';
-    setOutBtn.title = 'Set selected slice End time to preview playhead';
+    setOutBtn.title = 'Set selected End time to preview playhead';
     setOutBtn.addEventListener('click', () => {
-      const selId = this.selectedSliceBySource.get(source.id);
-      if (!selId) return;
-      this.engine.updateSlice(selId, { endTime: Number(previewVideo.currentTime.toFixed(2)) });
+      opts.onSetOut(Number(previewVideo.currentTime.toFixed(2)));
     });
 
     inOutBtns.append(setInBtn, setOutBtn);
@@ -865,11 +1203,8 @@ export class VideoTriggersPanel {
         } catch {
           // Ignore seek before metadata ready
         }
-        const snap = this.engine.getSnapshot();
-        const latestSource = snap.sources.find((s) => s.id === source.id);
-        if (latestSource) {
-          timeReadout.textContent = `${formatSeconds(t)} / ${latestSource.duration > 0 ? formatSeconds(latestSource.duration) : '…'}`;
-        }
+        const dur = opts.getDuration();
+        timeReadout.textContent = `${formatSeconds(t)} / ${dur > 0 ? formatSeconds(dur) : '…'}`;
       }
     });
 
@@ -879,25 +1214,25 @@ export class VideoTriggersPanel {
     previewVideo.addEventListener('pause', () => {
       playBtn.textContent = 'Play';
     });
+
     let previewProbing = false;
     previewVideo.addEventListener('timeupdate', () => {
       if (previewProbing) return;
       if (document.activeElement !== scrubber) {
         scrubber.value = String(previewVideo.currentTime);
       }
-      const snap = this.engine.getSnapshot();
-      const latestSource = snap.sources.find((s) => s.id === source.id);
-      if (latestSource) {
-        timeReadout.textContent = `${formatSeconds(previewVideo.currentTime)} / ${latestSource.duration > 0 ? formatSeconds(latestSource.duration) : '…'}`;
-      }
+      const dur = opts.getDuration();
+      timeReadout.textContent = `${formatSeconds(previewVideo.currentTime)} / ${dur > 0 ? formatSeconds(dur) : '…'}`;
     });
     previewVideo.addEventListener('loadedmetadata', () => {
-      const finishPreviewMeta = (): void => {
-        const snap = this.engine.getSnapshot();
-        const latestSource = snap.sources.find((s) => s.id === source.id);
-        if (latestSource) {
-          this.syncSourcePreviewMeta(latestSource, snap.slices);
+      const finishMeta = (): void => {
+        const dur = opts.getDuration();
+        const effDur = dur > 0 ? dur : Math.max(1, previewVideo.duration || 0);
+        if (Number.isFinite(effDur) && effDur > 0) {
+          scrubber.max = effDur.toFixed(3);
         }
+        const cur = Number.isFinite(previewVideo.currentTime) ? previewVideo.currentTime : 0;
+        timeReadout.textContent = `${formatSeconds(cur)} / ${dur > 0 ? formatSeconds(dur) : '…'}`;
       };
       if (previewVideo.duration === Number.POSITIVE_INFINITY) {
         previewProbing = true;
@@ -909,7 +1244,7 @@ export class VideoTriggersPanel {
           } catch {
             // Ignore seek errors
           }
-          finishPreviewMeta();
+          finishMeta();
         };
         previewVideo.addEventListener('timeupdate', onProbeDone);
         try {
@@ -917,28 +1252,239 @@ export class VideoTriggersPanel {
         } catch {
           previewVideo.removeEventListener('timeupdate', onProbeDone);
           previewProbing = false;
-          finishPreviewMeta();
+          finishMeta();
         }
         return;
       }
-      finishPreviewMeta();
+      finishMeta();
     });
 
-    const slicesList = document.createElement('div');
-    slicesList.className = 'video-slices-list';
-
-    card.append(header, previewWrap, slicesList);
+    const listEl = document.createElement('div');
+    listEl.className = 'video-slices-list';
+    card.append(header, previewWrap, listEl);
 
     return {
       card,
       subEl,
+      shrinkAllBtn,
       previewVideo,
       playBtn,
       scrubber,
       rangeHighlight,
       timeReadout,
-      slicesList,
+      listEl,
     };
+  }
+
+  private destroyPreviewSource(refs: PreviewSourceRefs): void {
+    refs.previewVideo.pause();
+    refs.previewVideo.removeAttribute('src');
+    refs.previewVideo.load();
+    refs.card.remove();
+  }
+
+  private syncSourceMeta(
+    refs: PreviewSourceRefs,
+    source: { duration: number; width: number; height: number },
+    count: number,
+    nounSingular: string,
+    nounPlural: string,
+    allCollapsed: boolean,
+    selRange: { startTime: number; endTime: number } | undefined,
+  ): void {
+    const dim = source.width > 0 && source.height > 0 ? ` · ${source.width}×${source.height}` : '';
+    const durStr = source.duration > 0 ? formatSeconds(source.duration) : 'Loading…';
+    refs.subEl.textContent = `${durStr}${dim} · ${count} ${count === 1 ? nounSingular : nounPlural}`;
+    refs.shrinkAllBtn.textContent = allCollapsed && count > 0 ? 'Expand' : 'Shrink';
+    refs.shrinkAllBtn.disabled = count === 0;
+
+    const dur = source.duration > 0 ? source.duration : Math.max(1, refs.previewVideo.duration || 0);
+    if (Number.isFinite(dur) && dur > 0) {
+      refs.scrubber.max = dur.toFixed(3);
+    }
+    const cur = Number.isFinite(refs.previewVideo.currentTime) ? refs.previewVideo.currentTime : 0;
+    refs.timeReadout.textContent = `${formatSeconds(cur)} / ${source.duration > 0 ? formatSeconds(source.duration) : '…'}`;
+
+    if (selRange && source.duration > 0) {
+      const startPct = Math.max(0, Math.min(100, (selRange.startTime / source.duration) * 100));
+      const endTime = selRange.endTime > selRange.startTime ? selRange.endTime : source.duration;
+      const endPct = Math.max(startPct, Math.min(100, (endTime / source.duration) * 100));
+      refs.rangeHighlight.style.left = `${startPct.toFixed(2)}%`;
+      refs.rangeHighlight.style.width = `${Math.max(1.5, endPct - startPct).toFixed(2)}%`;
+      refs.rangeHighlight.style.opacity = '0.85';
+    } else {
+      refs.rangeHighlight.style.left = '0%';
+      refs.rangeHighlight.style.width = '0%';
+      refs.rangeHighlight.style.opacity = '0';
+    }
+  }
+
+  // ---- Triggers Tab Sync & Cards ----
+
+  private syncTriggersFromEngine(snap: VideoEngineSnapshot): void {
+    this.bpmBadgeEl.textContent = `${snap.currentBpm} BPM`;
+    this.tabTriggersBtn.textContent =
+      snap.slices.length > 0 ? `Triggers · ${snap.slices.length}` : 'Triggers';
+    this.enableBtn.textContent = snap.enabled ? 'On' : 'Bypass';
+    this.enableBtn.classList.toggle('active', snap.enabled);
+    this.emptyHintEl.classList.toggle('hidden', snap.sources.length > 0);
+    this.clearClipsBtn.disabled = snap.sources.length === 0;
+
+    if (this.persistenceReady && !this.isRestoringTriggers) {
+      const fp = triggerConfigFingerprint(snap);
+      if (fp !== this.lastTriggerFingerprint) {
+        this.lastTriggerFingerprint = fp;
+        this.scheduleTriggerAutosave();
+      }
+    }
+
+    const activeSourceIds = new Set(snap.sources.map((s) => s.id));
+    const activeSliceIds = new Set(snap.slices.map((sl) => sl.id));
+    const playingSet = new Set(snap.activeSliceIds);
+
+    for (const [sliceId, refs] of Array.from(this.sliceDom.entries())) {
+      if (!activeSliceIds.has(sliceId)) {
+        refs.card.remove();
+        this.sliceDom.delete(sliceId);
+        this.collapsedSliceIds.delete(sliceId);
+      }
+    }
+
+    for (const [sourceId, refs] of Array.from(this.sourceDom.entries())) {
+      if (!activeSourceIds.has(sourceId)) {
+        this.destroyPreviewSource(refs);
+        this.sourceDom.delete(sourceId);
+        this.selectedSliceBySource.delete(sourceId);
+      }
+    }
+
+    for (const source of snap.sources) {
+      if (!this.sourceDom.has(source.id)) {
+        const refs = this.createPreviewSourceCard({
+          sourceId: source.id,
+          name: source.name,
+          url: source.url,
+          addLabel: '+ Add Slice',
+          addTitle: 'Add another Start/End cue slice from this same video',
+          removeTitle: 'Remove this video source and all its slices',
+          onAdd: () => {
+            const created = this.engine.addSlice(source.id);
+            if (created) {
+              this.selectedSliceBySource.set(source.id, created.id);
+              this.syncTriggersFromEngine(this.engine.getSnapshot());
+            }
+          },
+          onRemove: () => this.engine.removeSource(source.id),
+          onToggleShrinkAll: () => {
+            const ids = this.engine
+              .getSnapshot()
+              .slices.filter((sl) => sl.sourceId === source.id)
+              .map((sl) => sl.id);
+            const allCollapsed = ids.length > 0 && ids.every((id) => this.collapsedSliceIds.has(id));
+            for (const id of ids) {
+              if (allCollapsed) this.collapsedSliceIds.delete(id);
+              else this.collapsedSliceIds.add(id);
+            }
+            this.syncTriggersFromEngine(this.engine.getSnapshot());
+          },
+          onSetIn: (t) => {
+            const selId = this.selectedSliceBySource.get(source.id);
+            if (selId) this.engine.updateSlice(selId, { startTime: t });
+          },
+          onSetOut: (t) => {
+            const selId = this.selectedSliceBySource.get(source.id);
+            if (selId) this.engine.updateSlice(selId, { endTime: t });
+          },
+          getDuration: () =>
+            this.engine.getSnapshot().sources.find((s) => s.id === source.id)?.duration ?? 0,
+        });
+        this.sourceDom.set(source.id, refs);
+        this.sourcesContainerEl.appendChild(refs.card);
+      }
+    }
+
+    for (const slice of snap.slices) {
+      if (!this.sliceDom.has(slice.id)) {
+        const srcRefs = this.sourceDom.get(slice.sourceId);
+        if (srcRefs) {
+          const refs = this.createSliceCard(slice);
+          this.sliceDom.set(slice.id, refs);
+          srcRefs.listEl.appendChild(refs.card);
+          if (!this.selectedSliceBySource.has(slice.sourceId)) {
+            this.selectedSliceBySource.set(slice.sourceId, slice.id);
+          }
+        }
+      }
+    }
+
+    for (const source of snap.sources) {
+      const sel = this.selectedSliceBySource.get(source.id);
+      if (!sel || !activeSliceIds.has(sel)) {
+        const firstSlice = snap.slices.find((sl) => sl.sourceId === source.id);
+        if (firstSlice) this.selectedSliceBySource.set(source.id, firstSlice.id);
+        else this.selectedSliceBySource.delete(source.id);
+      }
+    }
+
+    const activeEl = document.activeElement;
+    for (const slice of snap.slices) {
+      const refs = this.sliceDom.get(slice.id);
+      if (!refs) continue;
+      const isSelected = this.selectedSliceBySource.get(slice.sourceId) === slice.id;
+      const isPlaying = playingSet.has(slice.id);
+      const isLearning = snap.midiLearnSliceId === slice.id;
+      const isCollapsed = this.collapsedSliceIds.has(slice.id);
+
+      refs.card.classList.toggle('selected', isSelected);
+      refs.card.classList.toggle('playing', isPlaying);
+      refs.card.classList.toggle('collapsed', isCollapsed);
+      refs.collapseBtn.textContent = isCollapsed ? '▸' : '▾';
+      refs.collapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
+      refs.summaryEl.textContent = formatTriggerSummary(slice);
+
+      refs.learnBtn.classList.toggle('learning', isLearning);
+      refs.learnBtn.textContent = isLearning ? 'Hit Key/Pad…' : 'Learn';
+
+      if (activeEl !== refs.labelInput) refs.labelInput.value = slice.label;
+      if (activeEl !== refs.channelSelect) refs.channelSelect.value = String(slice.channel);
+      if (activeEl !== refs.noteSelect) {
+        refs.noteSelect.value = slice.note === null ? '' : String(slice.note);
+      }
+      if (activeEl !== refs.inInput) refs.inInput.value = slice.startTime.toFixed(2);
+      if (activeEl !== refs.outInput) refs.outInput.value = slice.endTime.toFixed(2);
+      if (activeEl !== refs.modeSelect) refs.modeSelect.value = slice.playMode;
+      if (activeEl !== refs.syncSelect) refs.syncSelect.value = String(slice.syncBeats);
+      if (activeEl !== refs.speedSlider) refs.speedSlider.value = String(slice.speed);
+      refs.speedSlider.disabled = slice.syncBeats > 0;
+      refs.speedVal.textContent = slice.syncBeats > 0 ? 'SYNC' : `${slice.speed.toFixed(2)}×`;
+
+      refs.muteBtn.textContent = slice.muted ? '🔇 Mute' : '🔊 On';
+      refs.muteBtn.classList.toggle('active', !slice.muted);
+
+      if (activeEl !== refs.volSlider) {
+        refs.volSlider.value = String(Math.round(slice.volume * 100));
+      }
+      refs.volVal.textContent = `${Math.round(slice.volume * 100)}%`;
+
+      if (activeEl !== refs.opacitySlider) {
+        refs.opacitySlider.value = String(Math.round(slice.opacity * 100));
+      }
+      refs.opacityVal.textContent = `${Math.round(slice.opacity * 100)}%`;
+
+      if (activeEl !== refs.blendSelect) refs.blendSelect.value = slice.blendMode;
+      if (activeEl !== refs.fitSelect) refs.fitSelect.value = slice.fitMode;
+    }
+
+    for (const source of snap.sources) {
+      const refs = this.sourceDom.get(source.id);
+      if (!refs) continue;
+      const srcSlices = snap.slices.filter((sl) => sl.sourceId === source.id);
+      const allCollapsed =
+        srcSlices.length > 0 && srcSlices.every((sl) => this.collapsedSliceIds.has(sl.id));
+      const selId = this.selectedSliceBySource.get(source.id);
+      const sel = srcSlices.find((sl) => sl.id === selId);
+      this.syncSourceMeta(refs, source, srcSlices.length, 'slice', 'slices', allCollapsed, sel);
+    }
   }
 
   private createSliceCard(slice: VideoSliceConfig): SliceDomRefs {
@@ -949,13 +1495,25 @@ export class VideoTriggersPanel {
     card.addEventListener('pointerdown', () => {
       if (this.selectedSliceBySource.get(slice.sourceId) !== slice.id) {
         this.selectedSliceBySource.set(slice.sourceId, slice.id);
-        this.syncFromEngine(this.engine.getSnapshot());
+        this.syncTriggersFromEngine(this.engine.getSnapshot());
       }
     });
 
-    // Header row: LED, label, Test, Delete
     const top = document.createElement('div');
     top.className = 'video-slice-top';
+
+    const collapseBtn = document.createElement('button');
+    collapseBtn.type = 'button';
+    collapseBtn.className = 'video-collapse-btn';
+    collapseBtn.textContent = '▾';
+    collapseBtn.setAttribute('aria-expanded', 'true');
+    collapseBtn.title = 'Shrink / expand slice';
+    collapseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.collapsedSliceIds.has(slice.id)) this.collapsedSliceIds.delete(slice.id);
+      else this.collapsedSliceIds.add(slice.id);
+      this.syncTriggersFromEngine(this.engine.getSnapshot());
+    });
 
     const led = document.createElement('span');
     led.className = 'video-slice-led';
@@ -968,6 +1526,10 @@ export class VideoTriggersPanel {
     labelInput.addEventListener('input', () => {
       this.engine.updateSlice(slice.id, { label: labelInput.value });
     });
+
+    const summaryEl = document.createElement('span');
+    summaryEl.className = 'video-slice-summary';
+    summaryEl.textContent = formatTriggerSummary(slice);
 
     const testBtn = document.createElement('button');
     testBtn.type = 'button';
@@ -994,9 +1556,11 @@ export class VideoTriggersPanel {
       this.engine.removeSlice(slice.id);
     });
 
-    top.append(led, labelInput, testBtn, delBtn);
+    top.append(collapseBtn, led, labelInput, summaryEl, testBtn, delBtn);
 
-    // Row 1: Channel, Note, MIDI Learn
+    const body = document.createElement('div');
+    body.className = 'video-slice-body';
+
     const midiRow = document.createElement('div');
     midiRow.className = 'video-row three-col';
 
@@ -1043,15 +1607,14 @@ export class VideoTriggersPanel {
     learnBtn.type = 'button';
     learnBtn.className = 'video-mini-btn video-learn-btn';
     learnBtn.textContent = 'Learn';
-    learnBtn.title = 'Click, then hit any OP-Z key on Motion (Ch 16), Lights (Ch 15), Module (Ch 14), or Tracks 1–8';
+    learnBtn.title =
+      'Click, then hit any OP-Z key on Motion (Ch 16), Lights (Ch 15), Module (Ch 14), or Tracks 1–8';
     learnBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.engine.startMidiLearn(slice.id);
     });
-
     midiRow.append(chField, noteField, learnBtn);
 
-    // Row 2: In / Out trim (seconds)
     const trimRow = document.createElement('div');
     trimRow.className = 'video-row';
 
@@ -1065,9 +1628,7 @@ export class VideoTriggersPanel {
     inInput.step = '0.05';
     inInput.addEventListener('change', () => {
       const val = Number(inInput.value);
-      if (Number.isFinite(val)) {
-        this.engine.updateSlice(slice.id, { startTime: val });
-      }
+      if (Number.isFinite(val)) this.engine.updateSlice(slice.id, { startTime: val });
     });
     inField.appendChild(inInput);
 
@@ -1081,15 +1642,11 @@ export class VideoTriggersPanel {
     outInput.step = '0.05';
     outInput.addEventListener('change', () => {
       const val = Number(outInput.value);
-      if (Number.isFinite(val)) {
-        this.engine.updateSlice(slice.id, { endTime: val });
-      }
+      if (Number.isFinite(val)) this.engine.updateSlice(slice.id, { endTime: val });
     });
     outField.appendChild(outInput);
-
     trimRow.append(inField, outField);
 
-    // Row 3: Play mode, Beat sync, Speed
     const playRow = document.createElement('div');
     playRow.className = 'video-row tri';
 
@@ -1147,10 +1704,8 @@ export class VideoTriggersPanel {
       this.engine.updateSlice(slice.id, { speed: Number(speedSlider.value) });
     });
     speedField.append(speedLabel, speedSlider);
-
     playRow.append(modeField, syncField, speedField);
 
-    // Row 4: Audio toggle, Volume, Opacity
     const mixRow = document.createElement('div');
     mixRow.className = 'video-row three-col';
 
@@ -1197,14 +1752,10 @@ export class VideoTriggersPanel {
     muteBtn.title = 'Toggle clip audio on/off';
     muteBtn.addEventListener('click', () => {
       const current = this.engine.getSnapshot().slices.find((s) => s.id === slice.id);
-      if (current) {
-        this.engine.updateSlice(slice.id, { muted: !current.muted });
-      }
+      if (current) this.engine.updateSlice(slice.id, { muted: !current.muted });
     });
-
     mixRow.append(volField, opacityField, muteBtn);
 
-    // Row 5: Blend Mode & Fit Mode
     const styleRow = document.createElement('div');
     styleRow.className = 'video-row';
 
@@ -1240,14 +1791,16 @@ export class VideoTriggersPanel {
       this.engine.updateSlice(slice.id, { fitMode: fitSelect.value as VideoFitMode });
     });
     fitField.appendChild(fitSelect);
-
     styleRow.append(blendField, fitField);
 
-    card.append(top, midiRow, trimRow, playRow, mixRow, styleRow);
+    body.append(midiRow, trimRow, playRow, mixRow, styleRow);
+    card.append(top, body);
 
     return {
       card,
       sourceId: slice.sourceId,
+      collapseBtn,
+      summaryEl,
       labelInput,
       channelSelect,
       noteSelect,
@@ -1265,6 +1818,398 @@ export class VideoTriggersPanel {
       opacityVal,
       blendSelect,
       fitSelect,
+    };
+  }
+
+  // ---- BG Loops #8 Tab Sync & Cards ----
+
+  private syncLoopsFromScene(snap: VideoLoopSnapshot): void {
+    this.tabLoopsBtn.textContent =
+      snap.items.length > 0 ? `BG Loops #8 · ${snap.items.length}` : 'BG Loops #8';
+    this.loopEmptyHintEl.classList.toggle('hidden', snap.sources.length > 0);
+    this.loopClearBtn.disabled = snap.sources.length === 0;
+
+    if (this.persistenceReady && !this.isRestoringLoops) {
+      const fp = loopConfigFingerprint(snap);
+      if (fp !== this.lastLoopFingerprint) {
+        this.lastLoopFingerprint = fp;
+        this.scheduleLoopAutosave();
+      }
+    }
+
+    const activeSourceIds = new Set(snap.sources.map((s) => s.id));
+    const activeLoopIds = new Set(snap.items.map((it) => it.id));
+
+    for (const [loopId, refs] of Array.from(this.loopDom.entries())) {
+      if (!activeLoopIds.has(loopId)) {
+        refs.card.remove();
+        this.loopDom.delete(loopId);
+        this.collapsedLoopIds.delete(loopId);
+      }
+    }
+
+    for (const [sourceId, refs] of Array.from(this.loopSourceDom.entries())) {
+      if (!activeSourceIds.has(sourceId)) {
+        this.destroyPreviewSource(refs);
+        this.loopSourceDom.delete(sourceId);
+        this.selectedLoopBySource.delete(sourceId);
+      }
+    }
+
+    for (const source of snap.sources) {
+      if (!this.loopSourceDom.has(source.id)) {
+        const refs = this.createPreviewSourceCard({
+          sourceId: source.id,
+          name: source.name,
+          url: source.url,
+          addLabel: '+ Add Loop',
+          addTitle: 'Add another Start/End dance loop from this video',
+          removeTitle: 'Remove this loop video source and all its loops',
+          onAdd: () => {
+            const created = this.loopScene.addLoop(source.id);
+            if (created) {
+              this.selectedLoopBySource.set(source.id, created.id);
+              this.syncLoopsFromScene(this.loopScene.getSnapshot());
+            }
+          },
+          onRemove: () => this.loopScene.removeSource(source.id),
+          onToggleShrinkAll: () => {
+            const ids = this.loopScene
+              .getSnapshot()
+              .items.filter((it) => it.sourceId === source.id)
+              .map((it) => it.id);
+            const allCollapsed = ids.length > 0 && ids.every((id) => this.collapsedLoopIds.has(id));
+            for (const id of ids) {
+              if (allCollapsed) this.collapsedLoopIds.delete(id);
+              else this.collapsedLoopIds.add(id);
+            }
+            this.syncLoopsFromScene(this.loopScene.getSnapshot());
+          },
+          onSetIn: (t) => {
+            const selId = this.selectedLoopBySource.get(source.id);
+            if (selId) this.loopScene.updateLoop(selId, { startTime: t });
+          },
+          onSetOut: (t) => {
+            const selId = this.selectedLoopBySource.get(source.id);
+            if (selId) this.loopScene.updateLoop(selId, { endTime: t });
+          },
+          getDuration: () =>
+            this.loopScene.getSnapshot().sources.find((s) => s.id === source.id)?.duration ?? 0,
+        });
+        this.loopSourceDom.set(source.id, refs);
+        this.loopSourcesContainerEl.appendChild(refs.card);
+      }
+    }
+
+    for (const item of snap.items) {
+      if (!this.loopDom.has(item.id)) {
+        const srcRefs = this.loopSourceDom.get(item.sourceId);
+        if (srcRefs) {
+          const refs = this.createLoopCard(item);
+          this.loopDom.set(item.id, refs);
+          srcRefs.listEl.appendChild(refs.card);
+          if (!this.selectedLoopBySource.has(item.sourceId)) {
+            this.selectedLoopBySource.set(item.sourceId, item.id);
+          }
+        }
+      }
+    }
+
+    // Keep DOM order inside each source list aligned with global sequence order
+    const orderIndexById = new Map<string, number>();
+    snap.items.forEach((it, idx) => orderIndexById.set(it.id, idx));
+    for (const source of snap.sources) {
+      const srcRefs = this.loopSourceDom.get(source.id);
+      if (!srcRefs) continue;
+      for (const item of snap.items) {
+        if (item.sourceId !== source.id) continue;
+        const refs = this.loopDom.get(item.id);
+        if (refs) srcRefs.listEl.appendChild(refs.card);
+      }
+    }
+
+    for (const source of snap.sources) {
+      const sel = this.selectedLoopBySource.get(source.id);
+      if (!sel || !activeLoopIds.has(sel)) {
+        const first = snap.items.find((it) => it.sourceId === source.id);
+        if (first) this.selectedLoopBySource.set(source.id, first.id);
+        else this.selectedLoopBySource.delete(source.id);
+      }
+    }
+
+    const activeEl = document.activeElement;
+    for (const item of snap.items) {
+      const refs = this.loopDom.get(item.id);
+      if (!refs) continue;
+      const orderIdx = orderIndexById.get(item.id) ?? -1;
+      const isSelected = this.selectedLoopBySource.get(item.sourceId) === item.id;
+      const isPlaying = snap.activeItemId === item.id;
+      const isCollapsed = this.collapsedLoopIds.has(item.id);
+
+      refs.card.classList.toggle('selected', isSelected);
+      refs.card.classList.toggle('playing', isPlaying);
+      refs.card.classList.toggle('collapsed', isCollapsed);
+      refs.collapseBtn.textContent = isCollapsed ? '▸' : '▾';
+      refs.collapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
+      refs.orderBadge.textContent = `#${orderIdx + 1}`;
+      refs.summaryEl.textContent = formatLoopSummary(item, orderIdx);
+      refs.upBtn.disabled = orderIdx <= 0;
+      refs.downBtn.disabled = orderIdx >= snap.items.length - 1;
+
+      if (activeEl !== refs.labelInput) refs.labelInput.value = item.label;
+      if (activeEl !== refs.inInput) refs.inInput.value = item.startTime.toFixed(2);
+      if (activeEl !== refs.outInput) refs.outInput.value = item.endTime.toFixed(2);
+      if (activeEl !== refs.styleSelect) refs.styleSelect.value = item.playStyle;
+      if (activeEl !== refs.sweepSelect) refs.sweepSelect.value = String(item.sweepBeats);
+      if (activeEl !== refs.holdSelect) refs.holdSelect.value = String(item.holdBeats);
+      if (activeEl !== refs.fitSelect) refs.fitSelect.value = item.fitMode;
+
+      refs.muteBtn.textContent = item.muted ? '🔇 Mute' : '🔊 On';
+      refs.muteBtn.classList.toggle('active', !item.muted);
+    }
+
+    for (const source of snap.sources) {
+      const refs = this.loopSourceDom.get(source.id);
+      if (!refs) continue;
+      const srcItems = snap.items.filter((it) => it.sourceId === source.id);
+      const allCollapsed =
+        srcItems.length > 0 && srcItems.every((it) => this.collapsedLoopIds.has(it.id));
+      const selId = this.selectedLoopBySource.get(source.id);
+      const sel = srcItems.find((it) => it.id === selId);
+      this.syncSourceMeta(refs, source, srcItems.length, 'loop', 'loops', allCollapsed, sel);
+    }
+
+    if (this.openState && this.activeTab === 'loops') {
+      this.updateLoopTransportReadout();
+    }
+  }
+
+  private createLoopCard(item: VideoLoopItemConfig): LoopDomRefs {
+    const card = document.createElement('div');
+    card.className = 'video-slice-card';
+    card.dataset.loopId = item.id;
+
+    card.addEventListener('pointerdown', () => {
+      if (this.selectedLoopBySource.get(item.sourceId) !== item.id) {
+        this.selectedLoopBySource.set(item.sourceId, item.id);
+        this.syncLoopsFromScene(this.loopScene.getSnapshot());
+      }
+    });
+
+    const top = document.createElement('div');
+    top.className = 'video-slice-top';
+
+    const collapseBtn = document.createElement('button');
+    collapseBtn.type = 'button';
+    collapseBtn.className = 'video-collapse-btn';
+    collapseBtn.textContent = '▾';
+    collapseBtn.setAttribute('aria-expanded', 'true');
+    collapseBtn.title = 'Shrink / expand loop';
+    collapseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.collapsedLoopIds.has(item.id)) this.collapsedLoopIds.delete(item.id);
+      else this.collapsedLoopIds.add(item.id);
+      this.syncLoopsFromScene(this.loopScene.getSnapshot());
+    });
+
+    const led = document.createElement('span');
+    led.className = 'video-slice-led';
+
+    const orderBadge = document.createElement('span');
+    orderBadge.className = 'video-loop-order-badge';
+    orderBadge.textContent = '#1';
+
+    const labelInput = document.createElement('input');
+    labelInput.type = 'text';
+    labelInput.className = 'video-slice-label-input';
+    labelInput.value = item.label;
+    labelInput.placeholder = 'Loop label';
+    labelInput.addEventListener('input', () => {
+      this.loopScene.updateLoop(item.id, { label: labelInput.value });
+    });
+
+    const summaryEl = document.createElement('span');
+    summaryEl.className = 'video-slice-summary';
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'video-mini-btn';
+    upBtn.textContent = '↑';
+    upBtn.title = 'Move earlier in sequence';
+    upBtn.style.padding = '3px 5px';
+    upBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.loopScene.moveLoop(item.id, -1);
+    });
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'video-mini-btn';
+    downBtn.textContent = '↓';
+    downBtn.title = 'Move later in sequence';
+    downBtn.style.padding = '3px 5px';
+    downBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.loopScene.moveLoop(item.id, 1);
+    });
+
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'video-mini-btn';
+    jumpBtn.textContent = 'Jump';
+    jumpBtn.title = 'Jump immediately to this loop';
+    jumpBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.selectedLoopBySource.set(item.sourceId, item.id);
+      this.loopScene.jumpToLoop(item.id);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'video-mini-btn danger';
+    delBtn.textContent = '×';
+    delBtn.title = 'Remove this loop';
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.loopScene.removeLoop(item.id);
+    });
+
+    top.append(collapseBtn, led, orderBadge, labelInput, summaryEl, upBtn, downBtn, jumpBtn, delBtn);
+
+    const body = document.createElement('div');
+    body.className = 'video-slice-body';
+
+    const trimRow = document.createElement('div');
+    trimRow.className = 'video-row';
+
+    const inField = document.createElement('label');
+    inField.className = 'video-field';
+    inField.innerHTML = `<span class="video-field-label">In (sec)</span>`;
+    const inInput = document.createElement('input');
+    inInput.type = 'number';
+    inInput.className = 'video-input';
+    inInput.min = '0';
+    inInput.step = '0.05';
+    inInput.addEventListener('change', () => {
+      const val = Number(inInput.value);
+      if (Number.isFinite(val)) this.loopScene.updateLoop(item.id, { startTime: val });
+    });
+    inField.appendChild(inInput);
+
+    const outField = document.createElement('label');
+    outField.className = 'video-field';
+    outField.innerHTML = `<span class="video-field-label">Out (sec)</span>`;
+    const outInput = document.createElement('input');
+    outInput.type = 'number';
+    outInput.className = 'video-input';
+    outInput.min = '0';
+    outInput.step = '0.05';
+    outInput.addEventListener('change', () => {
+      const val = Number(outInput.value);
+      if (Number.isFinite(val)) this.loopScene.updateLoop(item.id, { endTime: val });
+    });
+    outField.appendChild(outInput);
+    trimRow.append(inField, outField);
+
+    const timingRow = document.createElement('div');
+    timingRow.className = 'video-row tri';
+
+    const styleField = document.createElement('label');
+    styleField.className = 'video-field';
+    styleField.innerHTML = `<span class="video-field-label">Style</span>`;
+    const styleSelect = document.createElement('select');
+    styleSelect.className = 'video-select';
+    styleSelect.innerHTML = `
+      <option value="boomerang">Boomerang</option>
+      <option value="forward">Forward Loop</option>
+    `;
+    styleSelect.addEventListener('change', () => {
+      this.loopScene.updateLoop(item.id, { playStyle: styleSelect.value as VideoLoopStyle });
+    });
+    styleField.appendChild(styleSelect);
+
+    const sweepField = document.createElement('label');
+    sweepField.className = 'video-field';
+    sweepField.innerHTML = `<span class="video-field-label">Bounce</span>`;
+    const sweepSelect = document.createElement('select');
+    sweepSelect.className = 'video-select';
+    sweepSelect.innerHTML = `
+      <option value="0.5">½ Beat</option>
+      <option value="1">1 Beat</option>
+      <option value="2">2 Beats</option>
+      <option value="4">4 Beats</option>
+    `;
+    sweepSelect.addEventListener('change', () => {
+      this.loopScene.updateLoop(item.id, { sweepBeats: Number(sweepSelect.value) });
+    });
+    sweepField.appendChild(sweepSelect);
+
+    const holdField = document.createElement('label');
+    holdField.className = 'video-field';
+    holdField.innerHTML = `<span class="video-field-label">Play For</span>`;
+    const holdSelect = document.createElement('select');
+    holdSelect.className = 'video-select';
+    holdSelect.innerHTML = `
+      <option value="2">2 Beats</option>
+      <option value="4">4 Beats</option>
+      <option value="8">8 Beats</option>
+      <option value="16">16 Beats</option>
+      <option value="32">32 Beats</option>
+    `;
+    holdSelect.addEventListener('change', () => {
+      this.loopScene.updateLoop(item.id, { holdBeats: Number(holdSelect.value) });
+    });
+    holdField.appendChild(holdSelect);
+    timingRow.append(styleField, sweepField, holdField);
+
+    const fitRow = document.createElement('div');
+    fitRow.className = 'video-row';
+
+    const fitField = document.createElement('label');
+    fitField.className = 'video-field';
+    fitField.innerHTML = `<span class="video-field-label">Fit</span>`;
+    const fitSelect = document.createElement('select');
+    fitSelect.className = 'video-select';
+    fitSelect.innerHTML = `
+      <option value="cover">Cover</option>
+      <option value="contain">Contain</option>
+      <option value="fill">Fill</option>
+    `;
+    fitSelect.addEventListener('change', () => {
+      this.loopScene.updateLoop(item.id, { fitMode: fitSelect.value as VideoLoopFitMode });
+    });
+    fitField.appendChild(fitSelect);
+
+    const muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'video-mini-btn';
+    muteBtn.textContent = '🔇 Mute';
+    muteBtn.title = 'Toggle loop audio on/off';
+    muteBtn.addEventListener('click', () => {
+      const current = this.loopScene.getSnapshot().items.find((it) => it.id === item.id);
+      if (current) this.loopScene.updateLoop(item.id, { muted: !current.muted });
+    });
+    fitRow.append(fitField, muteBtn);
+
+    body.append(trimRow, timingRow, fitRow);
+    card.append(top, body);
+
+    return {
+      card,
+      sourceId: item.sourceId,
+      collapseBtn,
+      orderBadge,
+      summaryEl,
+      labelInput,
+      upBtn,
+      downBtn,
+      inInput,
+      outInput,
+      styleSelect,
+      sweepSelect,
+      holdSelect,
+      fitSelect,
+      muteBtn,
     };
   }
 }

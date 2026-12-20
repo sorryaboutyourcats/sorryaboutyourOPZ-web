@@ -35,6 +35,8 @@ export interface HudCallbacks {
   onToggleFullscreen169: () => void;
   onToggleVideoPanel?: () => void;
   onStopVideos?: () => void;
+  onOpenLoopsPanel?: () => void;
+  onRestartLoops?: () => void;
   onBpmChange?: (bpm: number) => void;
 }
 
@@ -76,6 +78,7 @@ export class HudController {
   private webcamControlsEl!: HTMLElement;
   private webcamStartBtn!: HTMLButtonElement;
   private webcamMirrorBtn!: HTMLButtonElement;
+  private loopControlsEl!: HTMLElement;
   private tapeBarEl!: HTMLElement;
   private tapeBadgeEl!: HTMLElement;
   private tapeEventEl!: HTMLElement;
@@ -247,6 +250,30 @@ export class HudController {
     this.webcamControlsEl.appendChild(this.webcamStartBtn);
     this.webcamControlsEl.appendChild(this.webcamMirrorBtn);
     leftGroup.appendChild(this.webcamControlsEl);
+
+    // Video Loops #8 contextual controls
+    this.loopControlsEl = document.createElement('div');
+    this.loopControlsEl.className = 'toolbar-group hidden';
+
+    const editLoopsBtn = document.createElement('button');
+    editLoopsBtn.type = 'button';
+    editLoopsBtn.className = 'deck-btn accent-mint';
+    editLoopsBtn.id = 'loops-edit-btn';
+    editLoopsBtn.textContent = 'Edit Loops';
+    editLoopsBtn.title = 'Open BG Loops #8 tab to drop clips and set boomerang loop points';
+    editLoopsBtn.addEventListener('click', () => this.callbacks.onOpenLoopsPanel?.());
+
+    const restartLoopsBtn = document.createElement('button');
+    restartLoopsBtn.type = 'button';
+    restartLoopsBtn.className = 'deck-btn';
+    restartLoopsBtn.id = 'loops-restart-btn';
+    restartLoopsBtn.textContent = 'Restart Beat 0';
+    restartLoopsBtn.title = 'Snap background loop sequence back to Loop 1, Beat 0';
+    restartLoopsBtn.addEventListener('click', () => this.callbacks.onRestartLoops?.());
+
+    this.loopControlsEl.appendChild(editLoopsBtn);
+    this.loopControlsEl.appendChild(restartLoopsBtn);
+    leftGroup.appendChild(this.loopControlsEl);
 
     const rightGroup = document.createElement('div');
     rightGroup.className = 'toolbar-group';
@@ -857,6 +884,7 @@ export class HudController {
       btn.classList.toggle('active', id === modeId);
     }
     this.webcamControlsEl.classList.toggle('hidden', modeId !== 'webcam');
+    this.loopControlsEl.classList.toggle('hidden', modeId !== 'videoloops');
 
     const meta = this.modes.find((m) => m.id === modeId);
     if (meta) {

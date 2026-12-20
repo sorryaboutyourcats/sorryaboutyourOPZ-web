@@ -17,6 +17,7 @@ import { KiraPolygraphScene } from './scenes/KiraPolygraphScene';
 import { MarioScene } from './scenes/MarioScene';
 import { Stage3DScene } from './scenes/Stage3DScene';
 import { TombolaVaultScene } from './scenes/TombolaVaultScene';
+import { VideoLoopScene } from './scenes/VideoLoopScene';
 import type { VisualizerModeId, VisualizerScene, XrSessionMode } from './scenes/VisualizerScene';
 import { WebcamScene } from './scenes/WebcamScene';
 import { HudController, type ModeMeta } from './ui/HudController';
@@ -73,6 +74,7 @@ function bootstrap(): void {
   const catnipBrigadeScene = new CatnipBrigadeScene();
   const tombolaVaultScene = new TombolaVaultScene();
   const bardoCrossingScene = new BardoCrossingScene();
+  const videoLoopScene = new VideoLoopScene();
 
   const scenes: Record<VisualizerModeId, VisualizerScene> = {
     mario: marioScene,
@@ -82,6 +84,7 @@ function bootstrap(): void {
     catnipbrigade: catnipBrigadeScene,
     tombolavault: tombolaVaultScene,
     bardocrossing: bardoCrossingScene,
+    videoloops: videoLoopScene,
   };
 
   const modes: ModeMeta[] = [
@@ -134,6 +137,13 @@ function bootstrap(): void {
       title: webcamScene.name,
       description: webcamScene.description,
     },
+    {
+      id: 'videoloops',
+      key: '8',
+      label: 'Video Loops',
+      title: videoLoopScene.name,
+      description: videoLoopScene.description,
+    },
   ];
   const modeByKey = new Map<string, VisualizerModeId>(modes.map((m) => [m.key, m.id]));
 
@@ -161,14 +171,22 @@ function bootstrap(): void {
       onToggleFullscreen169: () => toggleFullscreen169(),
       onToggleVideoPanel: () => videoPanel.toggle(),
       onStopVideos: () => videoEngine.stopAll(),
+      onOpenLoopsPanel: () => videoPanel.openTab('loops'),
+      onRestartLoops: () => videoLoopScene.restartFromStart(),
       onBpmChange: (bpm) => {
         kiraPolygraphScene.setFallbackBpm(bpm);
         catnipBrigadeScene.setFallbackBpm(bpm);
         videoEngine.setFallbackBpm(bpm);
+        videoLoopScene.setFallbackBpm(bpm);
       },
     },
   );
-  const videoPanel = new VideoTriggersPanel(hudRoot, videoEngine);
+  const videoPanel = new VideoTriggersPanel(
+    hudRoot,
+    videoEngine,
+    videoLoopScene,
+    () => activeScene.id,
+  );
   const syncVideoHud = (): void => {
     const snap = videoEngine.getSnapshot();
     hud.setVideoPanelState(videoPanel.isOpen(), snap.slices.length, snap.activeSliceIds.length);
@@ -180,6 +198,7 @@ function bootstrap(): void {
   kiraPolygraphScene.setFallbackBpm(demoSequencer.getBpm());
   catnipBrigadeScene.setFallbackBpm(demoSequencer.getBpm());
   videoEngine.setFallbackBpm(demoSequencer.getBpm());
+  videoLoopScene.setFallbackBpm(demoSequencer.getBpm());
 
   function syncSceneXrMode(): void {
     const status = xrRig.getStatus();

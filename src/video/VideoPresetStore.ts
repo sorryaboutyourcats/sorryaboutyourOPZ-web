@@ -1,3 +1,4 @@
+import type { PersistedLoopState, VideoLoopItemConfig } from '../scenes/VideoLoopScene';
 import type {
   PersistedVideoState,
   VideoSliceConfig,
@@ -5,6 +6,7 @@ import type {
 } from './VideoTriggerEngine';
 
 export const AUTOSAVE_PRESET_ID = '__autosave__';
+export const AUTOSAVE_LOOPS_ID = '__autosave_loops__';
 
 const DB_NAME = 'opz-video-triggers-db';
 const DB_VERSION = 1;
@@ -20,11 +22,13 @@ interface BlobRecord {
 
 interface PresetRecord {
   id: string;
+  kind?: 'triggers' | 'loops';
   name: string;
   updatedAt: number;
   enabled: boolean;
   sources: VideoSourcePersistenceMeta[];
   slices: VideoSliceConfig[];
+  loopItems?: VideoLoopItemConfig[];
   totalBytes: number;
 }
 
@@ -43,7 +47,7 @@ function toSummary(rec: PresetRecord): VideoPresetSummary {
     name: rec.name,
     updatedAt: rec.updatedAt,
     sourceCount: rec.sources.length,
-    sliceCount: rec.slices.length,
+    sliceCount: rec.kind === 'loops' ? (rec.loopItems?.length ?? 0) : rec.slices.length,
     totalBytes: rec.totalBytes,
   };
 }
@@ -126,21 +130,31 @@ export class VideoPresetStore {
     const all = (await reqToPromise(store.getAll())) as PresetRecord[];
     await txDone(tx);
     return all
-      .filter((r) => r.id !== AUTOSAVE_PRESET_ID)
+      .filter((r) => r.id !== AUTOSAVE_PRESET_ID && r.id !== AUTOSAVE_LOOPS_ID && r.kind !== 'loops')
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map(toSummary);
   }
 
-  private async writePresetRecord(
-    id: string,
-    name: string,
-    state: PersistedVideoState,
+  async listLoopPresets(): Promise<VideoPresetSummary[]> {
+    const db = await this.openDb();
+    const tx = db.transaction(STORE_PRESETS, 'readonly');
+    const store = tx.objectStore(STORE_PRESETS);
+    const all = (await reqToPromise(store.getAll())) as PresetRecord[];
+    await txDone(tx);
+    return all
+      .filter((r) => r.id !== AUTOSAVE_LOOPS_ID && r.id !== AUTOSAVE_PRESET_ID && r.kind === 'loops')
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(toSummary);
+  }
+
+  private async writeRecordWithBlobs(
+    record: PresetRecord,
+    sources: Array<{ meta: VideoSourcePersistenceMeta; blob: Blob }>,
   ): Promise<PresetRecord> {
     const db = await this.openDb();
 
-    // Compute unique blob entries and total size before opening the write transaction.
     const uniqueBlobs = new Map<string, Blob>();
-    for (const s of state.sources) {
+    for (const s of sources) {
       if (!uniqueBlobs.has(s.meta.blobKey)) {
         uniqueBlobs.set(s.meta.blobKey, s.blob);
       }
@@ -150,16 +164,7 @@ export class VideoPresetStore {
     for (const blob of uniqueBlobs.values()) {
       totalBytes += blob.size;
     }
-
-    const record: PresetRecord = {
-      id,
-      name,
-      updatedAt: Date.now(),
-      enabled: state.enabled,
-      sources: state.sources.map((s) => ({ ...s.meta })),
-      slices: state.slices.map((sl) => ({ ...sl })),
-      totalBytes,
-    };
+    record.totalBytes = totalBytes;
 
     const tx = db.transaction([STORE_BLOBS, STORE_PRESETS], 'readwrite');
     const blobStore = tx.objectStore(STORE_BLOBS);
@@ -195,6 +200,43 @@ export class VideoPresetStore {
     return record;
   }
 
+  private async writePresetRecord(
+    id: string,
+    name: string,
+    state: PersistedVideoState,
+  ): Promise<PresetRecord> {
+    const record: PresetRecord = {
+      id,
+      kind: 'triggers',
+      name,
+      updatedAt: Date.now(),
+      enabled: state.enabled,
+      sources: state.sources.map((s) => ({ ...s.meta })),
+      slices: state.slices.map((sl) => ({ ...sl })),
+      totalBytes: 0,
+    };
+    return this.writeRecordWithBlobs(record, state.sources);
+  }
+
+  private async writeLoopPresetRecord(
+    id: string,
+    name: string,
+    state: PersistedLoopState,
+  ): Promise<PresetRecord> {
+    const record: PresetRecord = {
+      id,
+      kind: 'loops',
+      name,
+      updatedAt: Date.now(),
+      enabled: true,
+      sources: state.sources.map((s) => ({ ...s.meta })),
+      slices: [],
+      loopItems: state.items.map((it) => ({ ...it })),
+      totalBytes: 0,
+    };
+    return this.writeRecordWithBlobs(record, state.sources);
+  }
+
   async savePreset(
     name: string,
     state: PersistedVideoState,
@@ -202,7 +244,7 @@ export class VideoPresetStore {
   ): Promise<VideoPresetSummary> {
     const trimmed = name.trim() || 'Untitled Set';
     const id =
-      existingId && existingId !== AUTOSAVE_PRESET_ID
+      existingId && existingId !== AUTOSAVE_PRESET_ID && existingId !== AUTOSAVE_LOOPS_ID
         ? existingId
         : `preset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const record = await this.writePresetRecord(id, trimmed, state);
@@ -219,18 +261,37 @@ export class VideoPresetStore {
     await this.collectGarbageBlobs();
   }
 
-  async loadPreset(id: string): Promise<{ name: string; state: PersistedVideoState } | null> {
-    const db = await this.openDb();
-    const tx = db.transaction([STORE_PRESETS, STORE_BLOBS], 'readonly');
-    const presetStore = tx.objectStore(STORE_PRESETS);
-    const blobStore = tx.objectStore(STORE_BLOBS);
+  async saveLoopPreset(
+    name: string,
+    state: PersistedLoopState,
+    existingId?: string,
+  ): Promise<VideoPresetSummary> {
+    const trimmed = name.trim() || 'Untitled Loops';
+    const id =
+      existingId && existingId !== AUTOSAVE_LOOPS_ID && existingId !== AUTOSAVE_PRESET_ID
+        ? existingId
+        : `loop-preset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const record = await this.writeLoopPresetRecord(id, trimmed, state);
+    await this.collectGarbageBlobs();
+    return toSummary(record);
+  }
 
-    const record = (await reqToPromise(presetStore.get(id))) as PresetRecord | undefined;
-    if (!record) {
-      await txDone(tx);
-      return null;
+  async saveLoopAutosave(state: PersistedLoopState): Promise<void> {
+    if (state.sources.length === 0) {
+      await this.deletePreset(AUTOSAVE_LOOPS_ID);
+      return;
     }
+    await this.writeLoopPresetRecord(AUTOSAVE_LOOPS_ID, 'Last Loop Session', state);
+    await this.collectGarbageBlobs();
+  }
 
+  private async readBlobsForRecord(record: PresetRecord): Promise<{
+    sources: Array<{ meta: VideoSourcePersistenceMeta; blob: Blob }>;
+    validSourceIds: Set<string>;
+  }> {
+    const db = await this.openDb();
+    const tx = db.transaction(STORE_BLOBS, 'readonly');
+    const blobStore = tx.objectStore(STORE_BLOBS);
     const blobMap = new Map<string, Blob>();
     const uniqueKeys = Array.from(new Set(record.sources.map((s) => s.blobKey)));
     await Promise.all(
@@ -251,7 +312,19 @@ export class VideoPresetStore {
       sources.push({ meta: { ...meta }, blob });
       validSourceIds.add(meta.id);
     }
+    return { sources, validSourceIds };
+  }
 
+  async loadPreset(id: string): Promise<{ name: string; state: PersistedVideoState } | null> {
+    const db = await this.openDb();
+    const tx = db.transaction(STORE_PRESETS, 'readonly');
+    const record = (await reqToPromise(tx.objectStore(STORE_PRESETS).get(id))) as PresetRecord | undefined;
+    await txDone(tx);
+    if (!record || record.kind === 'loops') {
+      return null;
+    }
+
+    const { sources, validSourceIds } = await this.readBlobsForRecord(record);
     if (sources.length === 0) {
       return null;
     }
@@ -266,6 +339,33 @@ export class VideoPresetStore {
         enabled: record.enabled,
         sources,
         slices,
+      },
+    };
+  }
+
+  async loadLoopPreset(id: string): Promise<{ name: string; state: PersistedLoopState } | null> {
+    const db = await this.openDb();
+    const tx = db.transaction(STORE_PRESETS, 'readonly');
+    const record = (await reqToPromise(tx.objectStore(STORE_PRESETS).get(id))) as PresetRecord | undefined;
+    await txDone(tx);
+    if (!record || record.kind !== 'loops') {
+      return null;
+    }
+
+    const { sources, validSourceIds } = await this.readBlobsForRecord(record);
+    if (sources.length === 0) {
+      return null;
+    }
+
+    const items = (record.loopItems ?? [])
+      .filter((it) => validSourceIds.has(it.sourceId))
+      .map((it) => ({ ...it }));
+
+    return {
+      name: record.name,
+      state: {
+        sources,
+        items,
       },
     };
   }

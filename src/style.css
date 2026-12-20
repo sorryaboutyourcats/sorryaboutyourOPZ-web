@@ -1160,3 +1160,143 @@ html.xr-ar-active #stage-canvas {
   pointer-events: none;
 }
 
+/* Video Drawer Tabs */
+.video-drawer-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 6px 14px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.video-drawer-tab {
+  appearance: none;
+  border: 1px solid var(--border-hairline);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 5px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.video-drawer-tab:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.video-drawer-tab.active {
+  background: rgba(45, 212, 191, 0.18);
+  color: var(--opz-mint);
+  border-color: rgba(45, 212, 191, 0.55);
+}
+
+.video-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Collapsible Slices / Loop Cards */
+.video-collapse-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
+}
+
+.video-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.video-slice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.video-slice-summary {
+  display: none;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.video-slice-card.collapsed {
+  padding: 6px 8px;
+  gap: 0;
+}
+
+.video-slice-card.collapsed .video-slice-body {
+  display: none;
+}
+
+.video-slice-card.collapsed .video-slice-summary {
+  display: inline;
+}
+
+/* BG Loops #8 Transport Bar & Order Badge */
+.video-loop-transport {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: rgba(14, 15, 19, 0.8);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.video-loop-transport-status {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--opz-mint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+
+.video-loop-transport-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.video-loop-order-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--opz-amber);
+  background: rgba(245, 166, 35, 0.14);
+  border: 1px solid rgba(245, 166, 35, 0.35);
+  border-radius: 4px;
+  padding: 1px 4px;
+  flex-shrink: 0;
+}
+
+

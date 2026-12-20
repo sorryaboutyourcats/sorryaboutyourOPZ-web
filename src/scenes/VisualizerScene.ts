@@ -14,7 +14,8 @@ export type VisualizerModeId =
   | 'kirapolygraph'
   | 'catnipbrigade'
   | 'tombolavault'
-  | 'bardocrossing';
+  | 'bardocrossing'
+  | 'videoloops';
 
 export type XrSessionMode = 'none' | 'vr' | 'ar';
 
