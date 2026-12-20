@@ -33,6 +33,8 @@ export interface HudCallbacks {
   onSelectMode: (modeId: VisualizerModeId) => void;
   onToggleFullscreen: () => void;
   onToggleFullscreen169: () => void;
+  onToggleVideoPanel?: () => void;
+  onStopVideos?: () => void;
   onBpmChange?: (bpm: number) => void;
 }
 
@@ -56,6 +58,8 @@ export class HudController {
   private midiLedEl!: HTMLElement;
   private pillModeEl!: HTMLElement;
   private hudToggleBtn!: HTMLButtonElement;
+  private pillVideosBtn!: HTMLButtonElement;
+  private deckVideosBtn!: HTMLButtonElement;
   private musicPlaying = false;
   private pointerHoveringPill = false;
   private pillIdleTimer = 0;
@@ -142,6 +146,7 @@ export class HudController {
       </h1>
       <span class="pill-sep"></span>
       <span class="pill-mode-label" id="hud-pill-mode">1 · Mario & Friends</span>
+      <button type="button" class="pill-btn" id="pill-videos-btn" title="Video Triggers Overlay [V]">Clips</button>
       <button type="button" class="pill-btn" id="hud-toggle-btn" title="Toggle HUD (Tab)">Hide HUD [Tab]</button>
       <button type="button" class="pill-btn" id="pill-fullscreen-btn" title="Toggle Fullscreen">Fullscreen</button>
       <button type="button" class="pill-btn" id="pill-fullscreen-169-btn" title="Fullscreen constrained to 16:9 with black sidebars" style="${show169 ? '' : 'display:none'}">Fullscreen (16:9)</button>
@@ -151,6 +156,8 @@ export class HudController {
     this.pillEl = pill;
     this.midiLedEl = pill.querySelector('#hud-midi-led')!;
     this.pillModeEl = pill.querySelector('#hud-pill-mode')!;
+    this.pillVideosBtn = pill.querySelector('#pill-videos-btn')!;
+    this.pillVideosBtn.addEventListener('click', () => this.callbacks.onToggleVideoPanel?.());
     this.hudToggleBtn = pill.querySelector('#hud-toggle-btn')!;
     this.hudToggleBtn.addEventListener('click', () => this.toggleCollapsed());
     pill.querySelector('#pill-fullscreen-btn')!.addEventListener('click', () => this.callbacks.onToggleFullscreen());
@@ -272,6 +279,15 @@ export class HudController {
     bpmWrap.appendChild(this.bpmSlider);
     rightGroup.appendChild(bpmWrap);
 
+    this.deckVideosBtn = document.createElement('button');
+    this.deckVideosBtn.type = 'button';
+    this.deckVideosBtn.className = 'deck-btn accent-mint';
+    this.deckVideosBtn.id = 'videos-toggle-btn';
+    this.deckVideosBtn.title = 'Open Video Triggers drag-and-drop overlay panel [V]';
+    this.deckVideosBtn.innerHTML = `<span class="key-badge">V</span><span>Clips</span>`;
+    this.deckVideosBtn.addEventListener('click', () => this.callbacks.onToggleVideoPanel?.());
+    rightGroup.appendChild(this.deckVideosBtn);
+
     const fsBtn = document.createElement('button');
     fsBtn.type = 'button';
     fsBtn.className = 'deck-btn';
@@ -348,6 +364,7 @@ export class HudController {
     panicBtn.addEventListener('click', () => {
       this.fxState.resetAll();
       this.tapeState.reset();
+      this.callbacks.onStopVideos?.();
       this.midiBus.releaseAllVirtualNotes();
     });
     rightGroup.appendChild(panicBtn);
@@ -875,5 +892,18 @@ export class HudController {
     this.collapsed = !this.collapsed;
     this.deckEl.classList.toggle('collapsed', this.collapsed);
     this.hudToggleBtn.textContent = this.collapsed ? 'Show HUD [Tab]' : 'Hide HUD [Tab]';
+  }
+
+  setVideoPanelState(open: boolean, sliceCount: number, activeCount: number): void {
+    const suffix = sliceCount > 0 ? ` · ${sliceCount}` : '';
+    const highlighted = open || activeCount > 0;
+    if (this.pillVideosBtn) {
+      this.pillVideosBtn.textContent = `Clips${suffix}`;
+      this.pillVideosBtn.classList.toggle('active', highlighted);
+    }
+    if (this.deckVideosBtn) {
+      this.deckVideosBtn.innerHTML = `<span class="key-badge">V</span><span>Clips${suffix}</span>`;
+      this.deckVideosBtn.classList.toggle('active', highlighted);
+    }
   }
 }

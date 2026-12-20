@@ -18,7 +18,10 @@
   </head>
   <body>
     <main id="app">
-      <canvas id="stage-canvas" aria-label="OP-Z Visualizer Canvas"></canvas>
+      <div id="stage-frame">
+        <canvas id="stage-canvas" aria-label="OP-Z Visualizer Canvas"></canvas>
+        <div id="video-overlay-root" aria-hidden="true"></div>
+      </div>
       <div id="hud-root"></div>
     </main>
     <script type="module" src="/src/main.ts"></script>

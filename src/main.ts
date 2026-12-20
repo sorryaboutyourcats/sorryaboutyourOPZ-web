@@ -19,6 +19,8 @@ import { TombolaVaultScene } from './scenes/TombolaVaultScene';
 import type { VisualizerModeId, VisualizerScene, XrSessionMode } from './scenes/VisualizerScene';
 import { WebcamScene } from './scenes/WebcamScene';
 import { HudController, type ModeMeta } from './ui/HudController';
+import { VideoTriggersPanel } from './ui/VideoTriggersPanel';
+import { VideoTriggerEngine } from './video/VideoTriggerEngine';
 import { XrStageRig } from './xr/XrStageRig';
 
 const TRACK_KEY_MAP = new Map<string, number>(
@@ -41,7 +43,9 @@ const PUNCH_IN_KEY_TO_INDEX = new Map<string, number>([
 ]);
 
 function bootstrap(): void {
+  const stageFrame = document.getElementById('stage-frame') as HTMLElement;
   const canvas = document.getElementById('stage-canvas') as HTMLCanvasElement;
+  const videoOverlayRoot = document.getElementById('video-overlay-root') as HTMLElement;
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
 
   const renderer = new THREE.WebGLRenderer({
@@ -138,6 +142,7 @@ function bootstrap(): void {
   const pipeline = new PostProcessPipeline(renderer, renderWidth, renderHeight);
   const xrRig = new XrStageRig(renderer);
   const xrFallbackCamera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 50);
+  const videoEngine = new VideoTriggerEngine(videoOverlayRoot);
 
   const hud = new HudController(
     hudRoot,
@@ -152,14 +157,26 @@ function bootstrap(): void {
       onSelectMode: (modeId) => switchMode(modeId),
       onToggleFullscreen: () => toggleFullscreen(),
       onToggleFullscreen169: () => toggleFullscreen169(),
+      onToggleVideoPanel: () => videoPanel.toggle(),
+      onStopVideos: () => videoEngine.stopAll(),
       onBpmChange: (bpm) => {
         kiraPolygraphScene.setFallbackBpm(bpm);
         catnipBrigadeScene.setFallbackBpm(bpm);
+        videoEngine.setFallbackBpm(bpm);
       },
     },
   );
+  const videoPanel = new VideoTriggersPanel(hudRoot, videoEngine);
+  const syncVideoHud = (): void => {
+    const snap = videoEngine.getSnapshot();
+    hud.setVideoPanelState(videoPanel.isOpen(), snap.slices.length, snap.activeSliceIds.length);
+  };
+  videoEngine.onChange(() => syncVideoHud());
+  videoPanel.onOpenChange(() => syncVideoHud());
+
   kiraPolygraphScene.setFallbackBpm(demoSequencer.getBpm());
   catnipBrigadeScene.setFallbackBpm(demoSequencer.getBpm());
+  videoEngine.setFallbackBpm(demoSequencer.getBpm());
 
   function syncSceneXrMode(): void {
     const status = xrRig.getStatus();
@@ -197,11 +214,11 @@ function bootstrap(): void {
     if (renderer.xr.isPresenting) return;
     const { w, h } = getStageCssSize();
     if (fullscreen169Mode && document.fullscreenElement) {
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
+      stageFrame.style.width = `${w}px`;
+      stageFrame.style.height = `${h}px`;
     } else {
-      canvas.style.width = '100vw';
-      canvas.style.height = '100vh';
+      stageFrame.style.width = '100vw';
+      stageFrame.style.height = '100vh';
     }
     const baseDpr = Math.min(2, window.devicePixelRatio || 1);
     const scale = QUALITY_SCALES[qualityIndex];
@@ -301,11 +318,20 @@ function bootstrap(): void {
   });
   void xrRig.checkSupport();
 
-  // Forward OP-Z MIDI notes, CCs, mutes & clock transport to scenes and XR stage
+  // Forward OP-Z MIDI notes, CCs, mutes & clock transport to scenes, XR stage, and Video Triggers
   midiBus.onNote((ev) => {
+    if (
+      videoEngine.isMidiLearning() &&
+      ev.type === 'noteon' &&
+      (ev.source === 'hardware' || ev.source === 'virtual')
+    ) {
+      videoEngine.onNote(ev);
+      return;
+    }
     if (ev.type === 'noteon' && fxState.isChannelMuted(ev.channel)) return;
     activeScene.onNote(ev);
     xrRig.onNote(ev);
+    videoEngine.onNote(ev);
   });
   fxState.onChange(() => {
     const mutes = fxState.getMuteSnapshot();
@@ -313,6 +339,7 @@ function bootstrap(): void {
       scene.onMuteChange?.(mutes);
     }
     xrRig.onMuteChange(mutes);
+    videoEngine.onMuteChange(mutes);
   });
   midiBus.onCC((ev) => {
     activeScene.onCC?.(ev);
@@ -321,6 +348,7 @@ function bootstrap(): void {
     for (const scene of Object.values(scenes)) {
       scene.onClock?.(ev);
     }
+    videoEngine.onClock(ev);
   });
 
   // Keyboard shortcuts
@@ -347,12 +375,18 @@ function bootstrap(): void {
     if (e.key === 'Escape') {
       fxState.resetAll();
       tapeState.reset();
+      videoEngine.stopAll();
       midiBus.releaseAllVirtualNotes();
       heldKeyNotes.clear();
       return;
     }
 
     if (e.repeat) return;
+
+    if (key === 'v') {
+      videoPanel.toggle();
+      return;
+    }
 
     const modeId = modeByKey.get(key);
     if (modeId) {
@@ -451,6 +485,8 @@ function bootstrap(): void {
 
     activeScene.onTape?.(snapshot);
     activeScene.update(sceneDt, tapeElapsed);
+    videoEngine.onTape(snapshot);
+    videoEngine.update(rawDt);
 
     if (renderer.xr.isPresenting) {
       const xrRenderTarget = renderer.getRenderTarget();

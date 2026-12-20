@@ -1,0 +1,849 @@
+import type {
+  MidiClockEvent,
+  MidiNoteEvent,
+  MuteSnapshot,
+  TapeSnapshot,
+} from '../midi/types';
+
+export type VideoPlayMode =
+  | 'oneshot'
+  | 'loop'
+  | 'gate'
+  | 'boomerang'
+  | 'boomerang-gate';
+
+export type VideoBlendMode =
+  | 'normal'
+  | 'screen'
+  | 'lighten'
+  | 'overlay'
+  | 'difference'
+  | 'multiply';
+
+export type VideoFitMode = 'cover' | 'contain' | 'fill';
+
+export interface VideoSource {
+  id: string;
+  name: string;
+  url: string;
+  mimeType: string;
+  duration: number;
+  width: number;
+  height: number;
+  metadataLoaded: boolean;
+}
+
+export interface VideoSliceConfig {
+  id: string;
+  sourceId: string;
+  label: string;
+  /** 0 = Any OP-Z track channel (1-8), otherwise specific channel 1..8 */
+  channel: number;
+  /** null = Any note on the channel, otherwise specific MIDI note 0..127 */
+  note: number | null;
+  startTime: number;
+  endTime: number;
+  playMode: VideoPlayMode;
+  speed: number;
+  /** 0 = manual speed, >0 = fit slice length across this many musical beats */
+  syncBeats: number;
+  muted: boolean;
+  volume: number;
+  opacity: number;
+  blendMode: VideoBlendMode;
+  fitMode: VideoFitMode;
+}
+
+export interface VideoEngineSnapshot {
+  sources: VideoSource[];
+  slices: VideoSliceConfig[];
+  activeSliceIds: string[];
+  enabled: boolean;
+  midiLearnSliceId: string | null;
+  currentBpm: number;
+}
+
+interface SliceRuntime {
+  config: VideoSliceConfig;
+  videoEl: HTMLVideoElement;
+  active: boolean;
+  direction: 1 | -1;
+  lastEffectiveDir: 1 | -1;
+  heldKeys: Set<string>;
+  reverseCarry: number;
+  lastReverseSeekMs: number;
+  autoEndPending: boolean;
+  probing: boolean;
+}
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
+const VIDEO_EXT_REGEX = /\.(mp4|webm|mov|m4v|ogv|mkv)$/i;
+
+export const DEFAULT_SLICE_NOTES = [
+  60, 62, 64, 65, 67, 69, 71, 72, 53, 55, 57, 59,
+] as const;
+
+export function formatMidiNote(note: number): string {
+  const clamped = Math.max(0, Math.min(127, Math.round(note)));
+  const name = NOTE_NAMES[clamped % 12];
+  const octave = Math.floor(clamped / 12) - 1;
+  return `${name}${octave} (${clamped})`;
+}
+
+export function isVideoFile(file: File): boolean {
+  return file.type.startsWith('video/') || VIDEO_EXT_REGEX.test(file.name);
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export class VideoTriggerEngine {
+  private readonly overlayRoot: HTMLElement;
+  private readonly sources = new Map<string, VideoSource>();
+  private readonly runtimes = new Map<string, SliceRuntime>();
+  private readonly listeners = new Set<(snap: VideoEngineSnapshot) => void>();
+
+  private enabled = true;
+  private midiLearnSliceId: string | null = null;
+  private nextSourceSeq = 1;
+  private nextSliceSeq = 1;
+  private zCounter = 10;
+
+  private drumsMuted = false;
+  private synthsMuted = false;
+  private tapeSpeed = 1.0;
+
+  private fallbackBpm = 124;
+  private clockBpm = 124;
+  private lastClockMs = 0;
+  private lastTickMs = 0;
+  private clockTicks = 0;
+  private currentBpm = 124;
+
+  constructor(overlayRoot: HTMLElement) {
+    this.overlayRoot = overlayRoot;
+  }
+
+  addFiles(files: FileList | File[]): VideoSource[] {
+    const arr = Array.from(files).filter(isVideoFile);
+    if (arr.length === 0) return [];
+
+    const firstDropSingle = this.runtimes.size === 0 && arr.length === 1;
+    const added: VideoSource[] = [];
+
+    for (const file of arr) {
+      const id = `vid-src-${this.nextSourceSeq++}`;
+      const url = URL.createObjectURL(file);
+      const source: VideoSource = {
+        id,
+        name: file.name,
+        url,
+        mimeType: file.type || 'video/mp4',
+        duration: 0,
+        width: 0,
+        height: 0,
+        metadataLoaded: false,
+      };
+      this.sources.set(id, source);
+      added.push(source);
+
+      this.addSliceInternal(
+        source,
+        firstDropSingle ? { channel: 4, note: null } : undefined,
+        true,
+      );
+    }
+
+    this.notify();
+    return added;
+  }
+
+  addSlice(
+    sourceId: string,
+    overrides?: Partial<Omit<VideoSliceConfig, 'id' | 'sourceId'>>,
+  ): VideoSliceConfig | null {
+    const source = this.sources.get(sourceId);
+    if (!source) return null;
+    const created = this.addSliceInternal(source, overrides, false);
+    this.notify();
+    return { ...created };
+  }
+
+  private pickNextFreeNote(channel: number): number {
+    const used = new Set<number>();
+    for (const rt of this.runtimes.values()) {
+      if (rt.config.channel === channel && rt.config.note !== null) {
+        used.add(rt.config.note);
+      }
+    }
+    for (const n of DEFAULT_SLICE_NOTES) {
+      if (!used.has(n)) return n;
+    }
+    return DEFAULT_SLICE_NOTES[this.runtimes.size % DEFAULT_SLICE_NOTES.length];
+  }
+
+  private addSliceInternal(
+    source: VideoSource,
+    overrides: Partial<Omit<VideoSliceConfig, 'id' | 'sourceId'>> | undefined,
+    isInitialForSource: boolean,
+  ): VideoSliceConfig {
+    const id = `vid-slice-${this.nextSliceSeq++}`;
+    const existingForSource = Array.from(this.runtimes.values()).filter(
+      (rt) => rt.config.sourceId === source.id,
+    ).length;
+
+    const channel = overrides?.channel ?? 4;
+    const note =
+      overrides && 'note' in overrides
+        ? (overrides.note ?? null)
+        : this.pickNextFreeNote(channel);
+
+    const baseName = source.name.replace(/\.[^.]+$/, '');
+    const label =
+      overrides?.label ??
+      (existingForSource === 0 ? baseName : `${baseName} · Cue ${existingForSource + 1}`);
+
+    const startTime = Math.max(0, overrides?.startTime ?? 0);
+    const hasExplicitEnd =
+      overrides !== undefined && overrides.endTime !== undefined && overrides.endTime > 0;
+    const endTime = hasExplicitEnd
+      ? Math.max(startTime + 0.05, overrides.endTime ?? 0)
+      : source.metadataLoaded && source.duration > 0
+        ? source.duration
+        : 0;
+
+    const config: VideoSliceConfig = {
+      id,
+      sourceId: source.id,
+      label,
+      channel,
+      note,
+      startTime,
+      endTime,
+      playMode: overrides?.playMode ?? 'oneshot',
+      speed: clamp(overrides?.speed ?? 1.0, 0.25, 4.0),
+      syncBeats: overrides?.syncBeats ?? 0,
+      muted: overrides?.muted ?? false,
+      volume: clamp(overrides?.volume ?? 1.0, 0, 1),
+      opacity: clamp(overrides?.opacity ?? 0.95, 0.05, 1),
+      blendMode: overrides?.blendMode ?? 'normal',
+      fitMode: overrides?.fitMode ?? 'cover',
+    };
+
+    const videoEl = document.createElement('video');
+    videoEl.className = 'video-trigger-layer';
+    videoEl.src = source.url;
+    videoEl.playsInline = true;
+    videoEl.preload = 'auto';
+    videoEl.muted = config.muted;
+    videoEl.volume = config.volume;
+    videoEl.disableRemotePlayback = true;
+
+    const rt: SliceRuntime = {
+      config,
+      videoEl,
+      active: false,
+      direction: 1,
+      lastEffectiveDir: 1,
+      heldKeys: new Set(),
+      reverseCarry: 0,
+      lastReverseSeekMs: 0,
+      autoEndPending: isInitialForSource && !hasExplicitEnd && !source.metadataLoaded,
+      probing: false,
+    };
+
+    const finalizeMetadata = (): void => {
+      let changed = false;
+      if (!source.metadataLoaded) {
+        const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+        source.duration = Math.max(0, dur);
+        source.width = videoEl.videoWidth || 0;
+        source.height = videoEl.videoHeight || 0;
+        source.metadataLoaded = true;
+        changed = true;
+
+        for (const other of this.runtimes.values()) {
+          if (other.config.sourceId === source.id && other.autoEndPending) {
+            other.autoEndPending = false;
+            if (other.config.endTime <= 0 && source.duration > 0) {
+              other.config.endTime = Number(source.duration.toFixed(2));
+            }
+          }
+        }
+      } else if (rt.autoEndPending && source.duration > 0) {
+        rt.autoEndPending = false;
+        if (rt.config.endTime <= 0) {
+          rt.config.endTime = Number(source.duration.toFixed(2));
+          changed = true;
+        }
+      }
+      if (!rt.active && !rt.probing) {
+        this.safeSeek(videoEl, rt.config.startTime);
+      }
+      if (changed) {
+        this.notify();
+      }
+    };
+
+    videoEl.addEventListener('loadedmetadata', () => {
+      if (videoEl.duration === Number.POSITIVE_INFINITY) {
+        rt.probing = true;
+        const onProbeDone = (): void => {
+          videoEl.removeEventListener('timeupdate', onProbeDone);
+          rt.probing = false;
+          finalizeMetadata();
+          if (rt.active) {
+            const { start, end, span } = this.getEffectiveRange(rt);
+            const effectiveDir: 1 | -1 = (this.tapeSpeed < 0 ? -rt.direction : rt.direction) as 1 | -1;
+            this.safeSeek(videoEl, effectiveDir === 1 ? start : end);
+            if (effectiveDir === 1 && Math.abs(this.tapeSpeed) >= 0.03) {
+              videoEl.muted = rt.config.muted;
+              videoEl.volume = rt.config.volume;
+              videoEl.playbackRate = this.computeEffectiveRate(rt.config, span);
+              void videoEl.play().catch(() => {});
+            }
+          } else {
+            this.safeSeek(videoEl, rt.config.startTime);
+          }
+        };
+        videoEl.addEventListener('timeupdate', onProbeDone);
+        try {
+          videoEl.currentTime = 1e10;
+        } catch {
+          videoEl.removeEventListener('timeupdate', onProbeDone);
+          rt.probing = false;
+          finalizeMetadata();
+        }
+        return;
+      }
+      finalizeMetadata();
+    });
+
+    this.applyLayerStyles(rt);
+    this.overlayRoot.appendChild(videoEl);
+    this.runtimes.set(id, rt);
+    return config;
+  }
+
+  updateSlice(
+    sliceId: string,
+    patch: Partial<Omit<VideoSliceConfig, 'id' | 'sourceId'>>,
+  ): void {
+    const rt = this.runtimes.get(sliceId);
+    if (!rt) return;
+
+    const source = this.sources.get(rt.config.sourceId);
+    const maxDur = source && source.duration > 0 ? source.duration : Number.POSITIVE_INFINITY;
+    const prevStart = rt.config.startTime;
+
+    if (patch.label !== undefined) rt.config.label = patch.label;
+    if (patch.channel !== undefined) rt.config.channel = clamp(Math.round(patch.channel), 0, 8);
+    if ('note' in patch) {
+      rt.config.note =
+        patch.note === null || patch.note === undefined
+          ? null
+          : clamp(Math.round(patch.note), 0, 127);
+    }
+    if (patch.startTime !== undefined) {
+      const nextStart = Number.isFinite(patch.startTime) ? patch.startTime : 0;
+      rt.config.startTime = clamp(nextStart, 0, Math.max(0, maxDur - 0.05));
+    }
+    if (patch.endTime !== undefined) {
+      const nextEnd = Number.isFinite(patch.endTime) ? patch.endTime : rt.config.endTime;
+      rt.config.endTime =
+        nextEnd <= 0 && Number.isFinite(maxDur)
+          ? maxDur
+          : clamp(nextEnd, rt.config.startTime + 0.05, maxDur);
+      rt.autoEndPending = false;
+    } else if (
+      Number.isFinite(maxDur) &&
+      rt.config.endTime > 0 &&
+      rt.config.endTime <= rt.config.startTime
+    ) {
+      rt.config.endTime = clamp(rt.config.startTime + 0.25, 0.05, maxDur);
+    }
+
+    if (patch.playMode !== undefined) rt.config.playMode = patch.playMode;
+    if (patch.speed !== undefined) rt.config.speed = clamp(patch.speed, 0.25, 4.0);
+    if (patch.syncBeats !== undefined) rt.config.syncBeats = Math.max(0, patch.syncBeats);
+    if (patch.muted !== undefined) rt.config.muted = patch.muted;
+    if (patch.volume !== undefined) rt.config.volume = clamp(patch.volume, 0, 1);
+    if (patch.opacity !== undefined) rt.config.opacity = clamp(patch.opacity, 0.05, 1);
+    if (patch.blendMode !== undefined) rt.config.blendMode = patch.blendMode;
+    if (patch.fitMode !== undefined) rt.config.fitMode = patch.fitMode;
+
+    this.applyLayerStyles(rt);
+    if (!rt.active && !rt.probing && rt.config.startTime !== prevStart) {
+      this.safeSeek(rt.videoEl, rt.config.startTime);
+    }
+    if (rt.active && rt.lastEffectiveDir === 1) {
+      rt.videoEl.muted = rt.config.muted;
+      rt.videoEl.volume = rt.config.volume;
+    }
+
+    this.notify();
+  }
+
+  removeSlice(sliceId: string): void {
+    const rt = this.runtimes.get(sliceId);
+    if (!rt) return;
+    if (this.midiLearnSliceId === sliceId) {
+      this.midiLearnSliceId = null;
+    }
+    this.destroyRuntime(rt);
+    this.runtimes.delete(sliceId);
+    this.notify();
+  }
+
+  removeSource(sourceId: string): void {
+    const source = this.sources.get(sourceId);
+    if (!source) return;
+
+    for (const [id, rt] of Array.from(this.runtimes.entries())) {
+      if (rt.config.sourceId === sourceId) {
+        if (this.midiLearnSliceId === id) {
+          this.midiLearnSliceId = null;
+        }
+        this.destroyRuntime(rt);
+        this.runtimes.delete(id);
+      }
+    }
+
+    URL.revokeObjectURL(source.url);
+    this.sources.delete(sourceId);
+    this.notify();
+  }
+
+  private destroyRuntime(rt: SliceRuntime): void {
+    rt.active = false;
+    rt.heldKeys.clear();
+    rt.videoEl.pause();
+    rt.videoEl.removeAttribute('src');
+    rt.videoEl.load();
+    rt.videoEl.remove();
+  }
+
+  setEnabled(enabled: boolean): void {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    if (!enabled) {
+      this.stopAllInternal();
+    }
+    this.notify();
+  }
+
+  startMidiLearn(sliceId: string): void {
+    if (!this.runtimes.has(sliceId)) return;
+    this.midiLearnSliceId = this.midiLearnSliceId === sliceId ? null : sliceId;
+    this.notify();
+  }
+
+  cancelMidiLearn(): void {
+    if (this.midiLearnSliceId === null) return;
+    this.midiLearnSliceId = null;
+    this.notify();
+  }
+
+  isMidiLearning(): boolean {
+    return this.midiLearnSliceId !== null;
+  }
+
+  setFallbackBpm(bpm: number): void {
+    const clamped = clamp(bpm, 40, 220);
+    this.fallbackBpm = clamped;
+    if (performance.now() - this.lastClockMs > 1500) {
+      this.currentBpm = clamped;
+    }
+  }
+
+  onClock(event: MidiClockEvent): void {
+    const now = performance.now();
+    if (event.type === 'start' || event.type === 'continue') {
+      this.lastClockMs = now;
+      if (typeof event.bpm === 'number' && Number.isFinite(event.bpm) && event.bpm >= 40) {
+        this.clockBpm = clamp(event.bpm, 40, 220);
+        this.currentBpm = this.clockBpm;
+      }
+    } else if (event.type === 'stop') {
+      this.clockTicks = 0;
+      this.lastTickMs = 0;
+    } else if (event.type === 'clock') {
+      this.clockTicks += 1;
+      if (typeof event.bpm === 'number' && Number.isFinite(event.bpm) && event.bpm >= 40) {
+        this.clockBpm = clamp(event.bpm, 40, 220);
+      } else if (this.lastTickMs > 0) {
+        const dt = now - this.lastTickMs;
+        if (dt >= 8 && dt <= 64) {
+          const inst = clamp(60_000 / (dt * 24), 40, 220);
+          this.clockBpm = this.clockTicks < 4 ? inst : this.clockBpm * 0.8 + inst * 0.2;
+        }
+      }
+      this.lastTickMs = now;
+      this.lastClockMs = now;
+      this.currentBpm = this.clockBpm;
+    }
+  }
+
+  onTape(tape: TapeSnapshot): void {
+    this.tapeSpeed = tape.speed;
+  }
+
+  onMuteChange(mutes: MuteSnapshot): void {
+    this.drumsMuted = mutes.drumsMuted;
+    this.synthsMuted = mutes.synthsMuted;
+    let changed = false;
+    for (const rt of this.runtimes.values()) {
+      if (!rt.active) continue;
+      if (this.isChannelMuted(rt.config.channel)) {
+        this.deactivateSlice(rt);
+        changed = true;
+      }
+    }
+    if (changed) this.notify();
+  }
+
+  private isChannelMuted(channel: number): boolean {
+    if (channel >= 1 && channel <= 4) return this.drumsMuted;
+    if (channel >= 5 && channel <= 8) return this.synthsMuted;
+    return false;
+  }
+
+  /**
+   * Processes incoming MIDI note events. Returns true when consumed by MIDI Learn.
+   */
+  onNote(ev: MidiNoteEvent): boolean {
+    if (
+      this.midiLearnSliceId !== null &&
+      ev.type === 'noteon' &&
+      (ev.source === 'hardware' || ev.source === 'virtual') &&
+      ev.channel >= 1 &&
+      ev.channel <= 8
+    ) {
+      const targetId = this.midiLearnSliceId;
+      this.midiLearnSliceId = null;
+      const rt = this.runtimes.get(targetId);
+      if (rt) {
+        rt.config.channel = ev.channel;
+        rt.config.note = ev.note;
+        if (this.enabled) {
+          this.activateSlice(rt, `${ev.channel}:${ev.note}`);
+        }
+      }
+      this.notify();
+      return true;
+    }
+
+    if (!this.enabled) return false;
+    if (ev.channel < 1 || ev.channel > 8) return false;
+
+    let changed = false;
+    const key = `${ev.channel}:${ev.note}`;
+
+    if (ev.type === 'noteon') {
+      if (this.isChannelMuted(ev.channel)) return false;
+      for (const rt of this.runtimes.values()) {
+        const chMatch = rt.config.channel === 0 || rt.config.channel === ev.channel;
+        const noteMatch = rt.config.note === null || rt.config.note === ev.note;
+        if (chMatch && noteMatch) {
+          const wasActive = rt.active;
+          this.activateSlice(rt, key);
+          if (!wasActive) changed = true;
+        }
+      }
+    } else if (ev.type === 'noteoff') {
+      for (const rt of this.runtimes.values()) {
+        if (!rt.heldKeys.delete(key)) continue;
+        if (
+          rt.active &&
+          (rt.config.playMode === 'gate' || rt.config.playMode === 'boomerang-gate') &&
+          rt.heldKeys.size === 0
+        ) {
+          this.deactivateSlice(rt);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) this.notify();
+    return false;
+  }
+
+  triggerSliceManual(sliceId: string): void {
+    const rt = this.runtimes.get(sliceId);
+    if (!rt) return;
+    if (!this.enabled) {
+      this.enabled = true;
+    }
+    this.activateSlice(rt, '__manual__');
+    this.notify();
+  }
+
+  releaseSliceManual(sliceId: string): void {
+    const rt = this.runtimes.get(sliceId);
+    if (!rt) return;
+    if (!rt.heldKeys.delete('__manual__')) return;
+    if (
+      rt.active &&
+      (rt.config.playMode === 'gate' || rt.config.playMode === 'boomerang-gate') &&
+      rt.heldKeys.size === 0
+    ) {
+      this.deactivateSlice(rt);
+      this.notify();
+    }
+  }
+
+  stopAll(): void {
+    if (this.stopAllInternal()) {
+      this.notify();
+    }
+  }
+
+  private stopAllInternal(): boolean {
+    let changed = false;
+    for (const rt of this.runtimes.values()) {
+      if (rt.active || rt.heldKeys.size > 0) {
+        this.deactivateSlice(rt);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private getEffectiveRange(rt: SliceRuntime): { start: number; end: number; span: number } {
+    const source = this.sources.get(rt.config.sourceId);
+    const dur =
+      source && source.duration > 0
+        ? source.duration
+        : Number.isFinite(rt.videoEl.duration) && rt.videoEl.duration > 0
+          ? rt.videoEl.duration
+          : 0;
+    const start = Math.max(0, rt.config.startTime);
+    const rawEnd = rt.config.endTime > start + 0.05 ? rt.config.endTime : dur;
+    const end = dur > 0 ? Math.min(dur, Math.max(start + 0.05, rawEnd)) : Math.max(start + 0.5, rawEnd);
+    return { start, end, span: Math.max(0.05, end - start) };
+  }
+
+  private activateSlice(rt: SliceRuntime, key: string): void {
+    rt.heldKeys.add(key);
+    rt.active = true;
+    rt.direction = 1;
+    rt.reverseCarry = 0;
+    rt.lastReverseSeekMs = 0;
+
+    const { start, span } = this.getEffectiveRange(rt);
+    const effectiveDir: 1 | -1 = this.tapeSpeed < 0 ? -1 : 1;
+    rt.lastEffectiveDir = effectiveDir;
+
+    this.zCounter += 1;
+    rt.videoEl.style.zIndex = String(this.zCounter);
+    this.applyLayerStyles(rt);
+
+    const rate = this.computeEffectiveRate(rt.config, span);
+    if (rt.probing) return;
+    this.safeSeek(rt.videoEl, effectiveDir === 1 ? start : start + span);
+
+    if (effectiveDir === 1 && Math.abs(this.tapeSpeed) >= 0.03) {
+      rt.videoEl.muted = rt.config.muted;
+      rt.videoEl.volume = rt.config.volume;
+      rt.videoEl.playbackRate = rate;
+      void rt.videoEl.play().catch(() => {});
+    } else {
+      rt.videoEl.pause();
+    }
+  }
+
+  private deactivateSlice(rt: SliceRuntime): void {
+    rt.active = false;
+    rt.heldKeys.clear();
+    rt.direction = 1;
+    rt.lastEffectiveDir = 1;
+    rt.reverseCarry = 0;
+    rt.videoEl.pause();
+    rt.videoEl.style.opacity = '0';
+    rt.videoEl.style.visibility = 'hidden';
+    const { start } = this.getEffectiveRange(rt);
+    if (!rt.probing) {
+      this.safeSeek(rt.videoEl, start);
+    }
+  }
+
+  private applyLayerStyles(rt: SliceRuntime): void {
+    const el = rt.videoEl;
+    el.style.objectFit = rt.config.fitMode;
+    el.style.mixBlendMode = rt.config.blendMode;
+    if (rt.active) {
+      el.style.visibility = 'visible';
+      el.style.opacity = String(rt.config.opacity);
+    } else {
+      el.style.opacity = '0';
+      el.style.visibility = 'hidden';
+    }
+  }
+
+  private computeEffectiveRate(config: VideoSliceConfig, span: number): number {
+    const baseRate =
+      config.syncBeats > 0
+        ? span / ((60 / Math.max(40, this.currentBpm)) * config.syncBeats)
+        : config.speed;
+    return clamp(baseRate * Math.abs(this.tapeSpeed), 0.12, 6.0);
+  }
+
+  private safeSeek(el: HTMLVideoElement, targetTime: number): void {
+    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
+    const clamped = dur !== null ? clamp(targetTime, 0, Math.max(0, dur - 0.005)) : Math.max(0, targetTime);
+    try {
+      if (Math.abs(el.currentTime - clamped) > 0.004) {
+        el.currentTime = clamped;
+      }
+    } catch {
+      // Ignore seek errors before metadata is ready
+    }
+  }
+
+  update(dt: number): void {
+    const now = performance.now();
+    if (this.lastClockMs === 0 || now - this.lastClockMs > 1500) {
+      this.currentBpm = this.fallbackBpm;
+    }
+
+    const tapeStopped = Math.abs(this.tapeSpeed) < 0.03;
+    let changed = false;
+
+    for (const rt of this.runtimes.values()) {
+      if (!rt.active || rt.probing) continue;
+      const el = rt.videoEl;
+      const { start, end, span } = this.getEffectiveRange(rt);
+
+      if (tapeStopped) {
+        if (!el.paused) el.pause();
+        continue;
+      }
+
+      const effectiveRate = this.computeEffectiveRate(rt.config, span);
+      const effectiveDir: 1 | -1 = (this.tapeSpeed < 0 ? -rt.direction : rt.direction) as 1 | -1;
+
+      if (effectiveDir !== rt.lastEffectiveDir) {
+        rt.lastEffectiveDir = effectiveDir;
+        if (effectiveDir === 1) {
+          el.muted = rt.config.muted;
+          el.volume = rt.config.volume;
+          el.playbackRate = effectiveRate;
+          void el.play().catch(() => {});
+        } else {
+          el.pause();
+          el.muted = true;
+          rt.reverseCarry = 0;
+        }
+      }
+
+      if (effectiveDir === 1) {
+        el.muted = rt.config.muted;
+        el.volume = rt.config.volume;
+        if (Math.abs(el.playbackRate - effectiveRate) > 0.02) {
+          el.playbackRate = effectiveRate;
+        }
+        if (el.paused && !el.ended && !el.seeking) {
+          void el.play().catch(() => {});
+        }
+        if (!el.seeking && (el.currentTime >= end - 0.02 || el.ended)) {
+          const mode = rt.config.playMode;
+          if (mode === 'oneshot') {
+            this.deactivateSlice(rt);
+            changed = true;
+          } else if (mode === 'loop' || mode === 'gate') {
+            this.safeSeek(el, start);
+            void el.play().catch(() => {});
+          } else {
+            // boomerang or boomerang-gate
+            rt.direction = -1;
+            rt.lastEffectiveDir = -1;
+            el.pause();
+            el.muted = true;
+            this.safeSeek(el, end);
+            rt.reverseCarry = 0;
+            rt.lastReverseSeekMs = now;
+          }
+        }
+      } else {
+        if (!el.paused) el.pause();
+        rt.reverseCarry += dt * effectiveRate;
+        if (!el.seeking && now - rt.lastReverseSeekMs >= 30 && rt.reverseCarry > 0) {
+          const nextTime = el.currentTime - rt.reverseCarry;
+          rt.reverseCarry = 0;
+          rt.lastReverseSeekMs = now;
+          if (nextTime <= start + 0.015) {
+            const isBoomerang =
+              rt.config.playMode === 'boomerang' || rt.config.playMode === 'boomerang-gate';
+            if (isBoomerang && this.tapeSpeed > 0) {
+              rt.direction = 1;
+              rt.lastEffectiveDir = 1;
+              this.safeSeek(el, start);
+              el.muted = rt.config.muted;
+              el.volume = rt.config.volume;
+              el.playbackRate = effectiveRate;
+              void el.play().catch(() => {});
+            } else if (this.tapeSpeed < 0) {
+              // Tape Reverse loops backwards cleanly
+              this.safeSeek(el, end);
+            } else {
+              this.deactivateSlice(rt);
+              changed = true;
+            }
+          } else {
+            this.safeSeek(el, nextTime);
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      this.notify();
+    }
+  }
+
+  getSnapshot(): VideoEngineSnapshot {
+    const sources = Array.from(this.sources.values()).map((s) => ({ ...s }));
+    const slices: VideoSliceConfig[] = [];
+    const activeSliceIds: string[] = [];
+    for (const rt of this.runtimes.values()) {
+      slices.push({ ...rt.config });
+      if (rt.active) {
+        activeSliceIds.push(rt.config.id);
+      }
+    }
+    return {
+      sources,
+      slices,
+      activeSliceIds,
+      enabled: this.enabled,
+      midiLearnSliceId: this.midiLearnSliceId,
+      currentBpm: Math.round(this.currentBpm),
+    };
+  }
+
+  onChange(listener: (snap: VideoEngineSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    return () => this.listeners.delete(listener);
+  }
+
+  private notify(): void {
+    const snap = this.getSnapshot();
+    for (const listener of this.listeners) {
+      listener(snap);
+    }
+  }
+
+  dispose(): void {
+    for (const rt of this.runtimes.values()) {
+      this.destroyRuntime(rt);
+    }
+    this.runtimes.clear();
+    for (const source of this.sources.values()) {
+      URL.revokeObjectURL(source.url);
+    }
+    this.sources.clear();
+    this.listeners.clear();
+  }
+}
