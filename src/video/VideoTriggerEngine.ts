@@ -1,3 +1,8 @@
+import {
+  LIGHTS_CHANNEL,
+  MODULE_CHANNEL,
+  MOTION_CHANNEL,
+} from '../midi/opzMapping';
 import type {
   MidiClockEvent,
   MidiNoteEvent,
@@ -48,7 +53,7 @@ export interface VideoSliceConfig {
   id: string;
   sourceId: string;
   label: string;
-  /** 0 = Any OP-Z track channel (1-8), otherwise specific channel 1..8 */
+  /** 0 = Any triggerable channel (Ch 1–8 or 14–16), otherwise specific channel */
   channel: number;
   /** null = Any note on the channel, otherwise specific MIDI note 0..127 */
   note: number | null;
@@ -118,6 +123,15 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function isTriggerableChannel(channel: number): boolean {
+  return (
+    (channel >= 1 && channel <= 8) ||
+    channel === MODULE_CHANNEL ||
+    channel === LIGHTS_CHANNEL ||
+    channel === MOTION_CHANNEL
+  );
+}
+
 export class VideoTriggerEngine {
   private readonly overlayRoot: HTMLElement;
   private readonly sources = new Map<string, VideoSource>();
@@ -176,7 +190,7 @@ export class VideoTriggerEngine {
 
       this.addSliceInternal(
         source,
-        firstDropSingle ? { channel: 4, note: null } : undefined,
+        firstDropSingle ? { channel: MOTION_CHANNEL, note: null } : undefined,
         true,
       );
     }
@@ -219,7 +233,7 @@ export class VideoTriggerEngine {
       (rt) => rt.config.sourceId === source.id,
     ).length;
 
-    const channel = overrides?.channel ?? 4;
+    const channel = overrides?.channel ?? MOTION_CHANNEL;
     const note =
       overrides && 'note' in overrides
         ? (overrides.note ?? null)
@@ -374,7 +388,7 @@ export class VideoTriggerEngine {
     const prevStart = rt.config.startTime;
 
     if (patch.label !== undefined) rt.config.label = patch.label;
-    if (patch.channel !== undefined) rt.config.channel = clamp(Math.round(patch.channel), 0, 8);
+    if (patch.channel !== undefined) rt.config.channel = clamp(Math.round(patch.channel), 0, 16);
     if ('note' in patch) {
       rt.config.note =
         patch.note === null || patch.note === undefined
@@ -651,8 +665,7 @@ export class VideoTriggerEngine {
       this.midiLearnSliceId !== null &&
       ev.type === 'noteon' &&
       (ev.source === 'hardware' || ev.source === 'virtual') &&
-      ev.channel >= 1 &&
-      ev.channel <= 8
+      isTriggerableChannel(ev.channel)
     ) {
       const targetId = this.midiLearnSliceId;
       this.midiLearnSliceId = null;
@@ -669,7 +682,7 @@ export class VideoTriggerEngine {
     }
 
     if (!this.enabled) return false;
-    if (ev.channel < 1 || ev.channel > 8) return false;
+    if (!isTriggerableChannel(ev.channel)) return false;
 
     let changed = false;
     const key = `${ev.channel}:${ev.note}`;

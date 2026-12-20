@@ -1,4 +1,4 @@
-import { OPZ_TRACK_MAP } from '../midi/opzMapping';
+import { OPZ_SILENT_TRACK_MAP, OPZ_TRACK_MAP } from '../midi/opzMapping';
 import {
   AUTOSAVE_PRESET_ID,
   VideoPresetStore,
@@ -305,8 +305,8 @@ export class VideoTriggersPanel {
     this.emptyHintEl.innerHTML = `
       <strong>Two easy video DJ workflows:</strong>
       <ul>
-        <li><strong>Drop 1 long video</strong> and click <strong>+ Add Slice</strong> to mark multiple In/Out cue points on different OP-Z notes.</li>
-        <li><strong>Drop multiple short clips</strong> and map each one to a track channel (e.g. Sample Ch 4) or specific note using <strong>Learn</strong>.</li>
+        <li><strong>Drop 1 long video</strong> and click <strong>+ Add Slice</strong> to mark multiple In/Out cue points on different notes.</li>
+        <li><strong>Drop multiple short clips</strong> — clips default to <strong>Ch 16 · Motion</strong> (silent visual track, no OP-Z sound), or bind any key/track using <strong>Learn</strong>.</li>
       </ul>
     `;
 
@@ -1005,8 +1005,18 @@ export class VideoTriggersPanel {
     chField.innerHTML = `<span class="video-field-label">Channel</span>`;
     const channelSelect = document.createElement('select');
     channelSelect.className = 'video-select';
-    channelSelect.innerHTML = `<option value="0">Any Ch (1–8)</option>` +
-      OPZ_TRACK_MAP.map((t) => `<option value="${t.channel}">Ch ${t.channel} · ${t.name}</option>`).join('');
+    channelSelect.innerHTML =
+      `<optgroup label="Silent OP-Z Tracks (No Audio)">` +
+      OPZ_SILENT_TRACK_MAP.map(
+        (t) => `<option value="${t.channel}">Ch ${t.channel} · ${t.name}</option>`,
+      ).join('') +
+      `</optgroup>` +
+      `<optgroup label="OP-Z Instrument Tracks">` +
+      `<option value="0">Any Track</option>` +
+      OPZ_TRACK_MAP.map(
+        (t) => `<option value="${t.channel}">Ch ${t.channel} · ${t.name}</option>`,
+      ).join('') +
+      `</optgroup>`;
     channelSelect.addEventListener('change', () => {
       this.engine.updateSlice(slice.id, { channel: Number(channelSelect.value) });
     });
@@ -1033,7 +1043,7 @@ export class VideoTriggersPanel {
     learnBtn.type = 'button';
     learnBtn.className = 'video-mini-btn video-learn-btn';
     learnBtn.textContent = 'Learn';
-    learnBtn.title = 'Click, then hit any OP-Z note or Q–I key to bind';
+    learnBtn.title = 'Click, then hit any OP-Z key on Motion (Ch 16), Lights (Ch 15), Module (Ch 14), or Tracks 1–8';
     learnBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.engine.startMidiLearn(slice.id);

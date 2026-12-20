@@ -81,6 +81,22 @@ export const OPZ_TRACK_MAP: readonly OpzTrackMapping[] = [
 
 export const TAPE_CHANNEL = 11;
 export const PUNCH_IN_CHANNEL = 13;
+export const MODULE_CHANNEL = 14;
+export const LIGHTS_CHANNEL = 15;
+export const MOTION_CHANNEL = 16;
+
+export interface OpzSilentTrackMapping {
+  channel: number;
+  name: string;
+  description: string;
+}
+
+export const OPZ_SILENT_TRACK_MAP: readonly OpzSilentTrackMapping[] = [
+  { channel: MOTION_CHANNEL, name: 'Motion', description: 'Silent visual/screen track' },
+  { channel: LIGHTS_CHANNEL, name: 'Lights', description: 'Silent DMX track' },
+  { channel: MODULE_CHANNEL, name: 'Module', description: 'Silent module/MIDI out track' },
+] as const;
+
 export const DRUM_MUTE_PUNCH_IN_NOTE = 101;
 export const SYNTH_MUTE_PUNCH_IN_NOTE = 113;
 

@@ -5,6 +5,7 @@ import { PostProcessPipeline } from './fx/PostProcessPipeline';
 import { DemoSequencer } from './midi/DemoSequencer';
 import { OpzMidiBus } from './midi/OpzMidiBus';
 import {
+  MOTION_CHANNEL,
   OPZ_PUNCH_IN_MAP,
   OPZ_TRACK_MAP,
   PUNCH_IN_CHANNEL,
@@ -23,9 +24,10 @@ import { VideoTriggersPanel } from './ui/VideoTriggersPanel';
 import { VideoTriggerEngine } from './video/VideoTriggerEngine';
 import { XrStageRig } from './xr/XrStageRig';
 
-const TRACK_KEY_MAP = new Map<string, number>(
-  OPZ_TRACK_MAP.map((t) => [t.keyHint.toLowerCase(), t.channel]),
-);
+const TRACK_KEY_MAP = new Map<string, number>([
+  ...OPZ_TRACK_MAP.map((t): [string, number] => [t.keyHint.toLowerCase(), t.channel]),
+  ['o', MOTION_CHANNEL],
+]);
 
 const PUNCH_IN_KEY_TO_INDEX = new Map<string, number>([
   ['a', 0],
