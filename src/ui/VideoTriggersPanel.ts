@@ -54,6 +54,7 @@ interface SliceDomRefs {
   speedSlider: HTMLInputElement;
   speedVal: HTMLElement;
   muteBtn: HTMLButtonElement;
+  monoBtn: HTMLButtonElement;
   volSlider: HTMLInputElement;
   volVal: HTMLElement;
   opacitySlider: HTMLInputElement;
@@ -78,6 +79,7 @@ interface LoopDomRefs {
   holdSelect: HTMLSelectElement;
   fitSelect: HTMLSelectElement;
   muteBtn: HTMLButtonElement;
+  monoBtn: HTMLButtonElement;
 }
 
 function formatSeconds(sec: number): string {
@@ -1527,6 +1529,23 @@ export class VideoTriggersPanel {
       }
     }
 
+    // Keep DOM order inside each source list aligned with engine order (so Dup inserts right below original)
+    for (const source of snap.sources) {
+      const srcRefs = this.sourceDom.get(source.id);
+      if (!srcRefs) continue;
+      let cursor: Element | null = srcRefs.listEl.firstElementChild;
+      for (const slice of snap.slices) {
+        if (slice.sourceId !== source.id) continue;
+        const refs = this.sliceDom.get(slice.id);
+        if (!refs) continue;
+        if (refs.card !== cursor) {
+          srcRefs.listEl.insertBefore(refs.card, cursor);
+        } else {
+          cursor = cursor.nextElementSibling;
+        }
+      }
+    }
+
     for (const source of snap.sources) {
       const sel = this.selectedSliceBySource.get(source.id);
       if (!sel || !activeSliceIds.has(sel)) {
@@ -1570,6 +1589,8 @@ export class VideoTriggersPanel {
 
       refs.muteBtn.textContent = slice.muted ? '🔇 Mute' : '🔊 On';
       refs.muteBtn.classList.toggle('active', !slice.muted);
+      refs.monoBtn.classList.toggle('active', slice.forceMono);
+      refs.monoBtn.setAttribute('aria-pressed', String(slice.forceMono));
 
       if (activeEl !== refs.volSlider) {
         refs.volSlider.value = String(Math.round(slice.volume * 100));
@@ -1656,6 +1677,21 @@ export class VideoTriggersPanel {
     testBtn.addEventListener('pointerleave', endTest);
     testBtn.addEventListener('pointercancel', endTest);
 
+    const dupBtn = document.createElement('button');
+    dupBtn.type = 'button';
+    dupBtn.className = 'video-mini-btn video-dup-btn';
+    dupBtn.textContent = 'Dup';
+    dupBtn.title = 'Duplicate this clip slice';
+    dupBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const created = this.engine.duplicateSlice(slice.id);
+      if (created) {
+        this.selectedSliceBySource.set(slice.sourceId, created.id);
+        this.collapsedSliceIds.delete(created.id);
+        this.syncTriggersFromEngine(this.engine.getSnapshot());
+      }
+    });
+
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'video-mini-btn danger';
@@ -1666,7 +1702,7 @@ export class VideoTriggersPanel {
       this.engine.removeSlice(slice.id);
     });
 
-    top.append(collapseBtn, led, labelInput, summaryEl, testBtn, delBtn);
+    top.append(collapseBtn, led, labelInput, summaryEl, testBtn, dupBtn, delBtn);
 
     const body = document.createElement('div');
     body.className = 'video-slice-body';
@@ -1864,7 +1900,22 @@ export class VideoTriggersPanel {
       const current = this.engine.getSnapshot().slices.find((s) => s.id === slice.id);
       if (current) this.engine.updateSlice(slice.id, { muted: !current.muted });
     });
-    mixRow.append(volField, opacityField, muteBtn);
+
+    const monoBtn = document.createElement('button');
+    monoBtn.type = 'button';
+    monoBtn.className = 'video-mini-btn video-mono-btn';
+    monoBtn.textContent = 'Mono';
+    monoBtn.setAttribute('aria-pressed', 'false');
+    monoBtn.title = 'Force audio to mono (sum L+R channels to center)';
+    monoBtn.addEventListener('click', () => {
+      const current = this.engine.getSnapshot().slices.find((s) => s.id === slice.id);
+      if (current) this.engine.updateSlice(slice.id, { forceMono: !current.forceMono });
+    });
+
+    const audioBtns = document.createElement('div');
+    audioBtns.className = 'video-audio-btns';
+    audioBtns.append(muteBtn, monoBtn);
+    mixRow.append(volField, opacityField, audioBtns);
 
     const styleRow = document.createElement('div');
     styleRow.className = 'video-row';
@@ -1922,6 +1973,7 @@ export class VideoTriggersPanel {
       speedSlider,
       speedVal,
       muteBtn,
+      monoBtn,
       volSlider,
       volVal,
       opacitySlider,
@@ -2156,6 +2208,8 @@ export class VideoTriggersPanel {
 
       refs.muteBtn.textContent = item.muted ? '🔇 Mute' : '🔊 On';
       refs.muteBtn.classList.toggle('active', !item.muted);
+      refs.monoBtn.classList.toggle('active', item.forceMono);
+      refs.monoBtn.setAttribute('aria-pressed', String(item.forceMono));
     }
 
     for (const source of snap.sources) {
@@ -2254,6 +2308,22 @@ export class VideoTriggersPanel {
       this.loopScene.jumpToLoop(item.id);
     });
 
+    const dupBtn = document.createElement('button');
+    dupBtn.type = 'button';
+    dupBtn.className = 'video-mini-btn video-dup-btn';
+    dupBtn.textContent = 'Dup';
+    dupBtn.title = 'Duplicate this loop';
+    dupBtn.style.padding = '3px 5px';
+    dupBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const created = this.loopScene.duplicateLoop(item.id);
+      if (created) {
+        this.selectedLoopBySource.set(item.sourceId, created.id);
+        this.collapsedLoopIds.delete(created.id);
+        this.syncLoopsFromScene(this.loopScene.getSnapshot());
+      }
+    });
+
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'video-mini-btn danger';
@@ -2264,7 +2334,7 @@ export class VideoTriggersPanel {
       this.loopScene.removeLoop(item.id);
     });
 
-    top.append(collapseBtn, led, orderBadge, labelInput, summaryEl, upBtn, downBtn, jumpBtn, delBtn);
+    top.append(collapseBtn, led, orderBadge, labelInput, summaryEl, upBtn, downBtn, jumpBtn, dupBtn, delBtn);
 
     const body = document.createElement('div');
     body.className = 'video-slice-body';
@@ -2379,7 +2449,22 @@ export class VideoTriggersPanel {
       const current = this.loopScene.getSnapshot().items.find((it) => it.id === item.id);
       if (current) this.loopScene.updateLoop(item.id, { muted: !current.muted });
     });
-    fitRow.append(fitField, muteBtn);
+
+    const monoBtn = document.createElement('button');
+    monoBtn.type = 'button';
+    monoBtn.className = 'video-mini-btn video-mono-btn';
+    monoBtn.textContent = 'Mono';
+    monoBtn.setAttribute('aria-pressed', 'false');
+    monoBtn.title = 'Force audio to mono (sum L+R channels to center)';
+    monoBtn.addEventListener('click', () => {
+      const current = this.loopScene.getSnapshot().items.find((it) => it.id === item.id);
+      if (current) this.loopScene.updateLoop(item.id, { forceMono: !current.forceMono });
+    });
+
+    const audioBtns = document.createElement('div');
+    audioBtns.className = 'video-audio-btns';
+    audioBtns.append(muteBtn, monoBtn);
+    fitRow.append(fitField, audioBtns);
 
     body.append(trimRow, timingRow, fitRow);
     card.append(top, body);
@@ -2400,6 +2485,7 @@ export class VideoTriggersPanel {
       holdSelect,
       fitSelect,
       muteBtn,
+      monoBtn,
     };
   }
 }

@@ -10,6 +10,7 @@ import type {
   TapeSnapshot,
 } from '../midi/types';
 import { ReverseFrameCache } from './ReverseFrameCache';
+import { videoMonoAudio } from './VideoMonoAudio';
 
 export type VideoPlayMode =
   | 'oneshot'
@@ -65,6 +66,7 @@ export interface VideoSliceConfig {
   /** 0 = manual speed, >0 = fit slice length across this many musical beats */
   syncBeats: number;
   muted: boolean;
+  forceMono: boolean;
   volume: number;
   opacity: number;
   blendMode: VideoBlendMode;
@@ -127,6 +129,13 @@ export function formatMidiNote(note: number): string {
 
 export function isVideoFile(file: File): boolean {
   return file.type.startsWith('video/') || VIDEO_EXT_REGEX.test(file.name);
+}
+
+export function nextCopyLabel(label: string): string {
+  const m = /\(Copy(?:\s+(\d+))?\)$/.exec(label.trim());
+  if (!m) return `${label.trim()} (Copy)`;
+  const nextNum = m[1] ? Number(m[1]) + 1 : 2;
+  return label.trim().replace(/\(Copy(?:\s+\d+)?\)$/, `(Copy ${nextNum})`);
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -220,6 +229,53 @@ export class VideoTriggerEngine {
     return { ...created };
   }
 
+  duplicateSlice(sliceId: string): VideoSliceConfig | null {
+    const orig = this.runtimes.get(sliceId);
+    if (!orig) return null;
+    const source = this.sources.get(orig.config.sourceId);
+    if (!source) return null;
+
+    const created = this.addSliceInternal(
+      source,
+      {
+        label: nextCopyLabel(orig.config.label),
+        channel: orig.config.channel,
+        note: this.pickNextFreeNote(orig.config.channel),
+        startTime: orig.config.startTime,
+        endTime: orig.config.endTime,
+        playMode: orig.config.playMode,
+        speed: orig.config.speed,
+        syncBeats: orig.config.syncBeats,
+        muted: orig.config.muted,
+        forceMono: orig.config.forceMono,
+        volume: orig.config.volume,
+        opacity: orig.config.opacity,
+        blendMode: orig.config.blendMode,
+        fitMode: orig.config.fitMode,
+      },
+      false,
+    );
+
+    // Reorder Map insertion order so the copy appears directly after the original slice.
+    const createdRt = this.runtimes.get(created.id);
+    if (createdRt) {
+      const entries = Array.from(this.runtimes.entries()).filter(([id]) => id !== created.id);
+      const origIdx = entries.findIndex(([id]) => id === sliceId);
+      if (origIdx >= 0) {
+        entries.splice(origIdx + 1, 0, [created.id, createdRt]);
+      } else {
+        entries.push([created.id, createdRt]);
+      }
+      this.runtimes.clear();
+      for (const [id, rt] of entries) {
+        this.runtimes.set(id, rt);
+      }
+    }
+
+    this.notify();
+    return { ...created };
+  }
+
   private pickNextFreeNote(channel: number): number {
     const used = new Set<number>();
     for (const rt of this.runtimes.values()) {
@@ -275,6 +331,7 @@ export class VideoTriggerEngine {
       speed: clamp(overrides?.speed ?? 1.0, 0.25, 4.0),
       syncBeats: overrides?.syncBeats ?? 0,
       muted: overrides?.muted ?? false,
+      forceMono: Boolean(overrides?.forceMono),
       volume: clamp(overrides?.volume ?? 1.0, 0, 1),
       opacity: clamp(overrides?.opacity ?? 0.95, 0.05, 1),
       blendMode: overrides?.blendMode ?? 'normal',
@@ -299,6 +356,9 @@ export class VideoTriggerEngine {
     videoEl.muted = config.muted;
     videoEl.volume = config.volume;
     videoEl.disableRemotePlayback = true;
+    if (config.forceMono) {
+      videoMonoAudio.setForceMono(videoEl, true);
+    }
 
     const reverseCanvas = document.createElement('canvas');
     reverseCanvas.className = 'video-trigger-layer';
@@ -438,6 +498,10 @@ export class VideoTriggerEngine {
     if (patch.speed !== undefined) rt.config.speed = clamp(patch.speed, 0.25, 4.0);
     if (patch.syncBeats !== undefined) rt.config.syncBeats = Math.max(0, patch.syncBeats);
     if (patch.muted !== undefined) rt.config.muted = patch.muted;
+    if (patch.forceMono !== undefined) {
+      rt.config.forceMono = Boolean(patch.forceMono);
+      videoMonoAudio.setForceMono(rt.videoEl, rt.config.forceMono);
+    }
     if (patch.volume !== undefined) rt.config.volume = clamp(patch.volume, 0, 1);
     if (patch.opacity !== undefined) rt.config.opacity = clamp(patch.opacity, 0.05, 1);
     if (patch.blendMode !== undefined) rt.config.blendMode = patch.blendMode;
@@ -610,6 +674,7 @@ export class VideoTriggerEngine {
         endTime: Math.max(0, Number.isFinite(sl.endTime) ? sl.endTime : 0),
         speed: clamp(sl.speed ?? 1.0, 0.25, 4.0),
         syncBeats: Math.max(0, sl.syncBeats ?? 0),
+        forceMono: Boolean(sl.forceMono),
         volume: clamp(sl.volume ?? 1.0, 0, 1),
         opacity: clamp(sl.opacity ?? 0.95, 0.05, 1),
       };
@@ -631,6 +696,7 @@ export class VideoTriggerEngine {
     rt.heldKeys.clear();
     rt.reverseCache.dispose();
     rt.reverseCanvas.remove();
+    videoMonoAudio.detach(rt.videoEl);
     rt.videoEl.pause();
     rt.videoEl.removeAttribute('src');
     rt.videoEl.load();
@@ -864,6 +930,9 @@ export class VideoTriggerEngine {
       rt.videoEl.muted = rt.config.muted;
       rt.videoEl.volume = rt.config.volume;
       rt.videoEl.playbackRate = rate;
+      if (!rt.config.muted && rt.config.forceMono) {
+        videoMonoAudio.resume();
+      }
       void rt.videoEl.play().catch(() => {});
     } else {
       rt.videoEl.pause();
@@ -986,6 +1055,9 @@ export class VideoTriggerEngine {
           el.playbackRate = effectiveRate;
         }
         if (el.paused && !el.ended && !el.seeking) {
+          if (!rt.config.muted && rt.config.forceMono) {
+            videoMonoAudio.resume();
+          }
           void el.play().catch(() => {});
         }
         if (isBoomerangMode(rt.config.playMode)) {

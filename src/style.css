@@ -1338,5 +1338,16 @@ html.xr-ar-active #stage-canvas {
   flex-shrink: 0;
 }
 
+.video-audio-btns {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.video-mini-btn.video-dup-btn {
+  padding: 4px 6px;
+}
+
 
 

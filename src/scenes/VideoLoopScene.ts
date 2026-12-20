@@ -5,7 +5,8 @@ import type {
   TapeSnapshot,
 } from '../midi/types';
 import { ReverseFrameCache } from '../video/ReverseFrameCache';
-import { isVideoFile, type VideoSourcePersistenceMeta } from '../video/VideoTriggerEngine';
+import { videoMonoAudio } from '../video/VideoMonoAudio';
+import { isVideoFile, nextCopyLabel, type VideoSourcePersistenceMeta } from '../video/VideoTriggerEngine';
 import type { VisualizerScene } from './VisualizerScene';
 
 export type VideoLoopStyle = 'boomerang' | 'forward';
@@ -36,6 +37,7 @@ export interface VideoLoopItemConfig {
   playStyle: VideoLoopStyle;
   fitMode: VideoLoopFitMode;
   muted: boolean;
+  forceMono: boolean;
 }
 
 export interface PersistedLoopState {
@@ -257,6 +259,7 @@ export class VideoLoopScene implements VisualizerScene {
       playStyle: overrides?.playStyle ?? 'boomerang',
       fitMode: overrides?.fitMode ?? 'cover',
       muted: overrides?.muted ?? true,
+      forceMono: Boolean(overrides?.forceMono),
     };
 
     const autoEndPending = isInitialForSource && !hasExplicitEnd && !source.metadataLoaded;
@@ -275,6 +278,9 @@ export class VideoLoopScene implements VisualizerScene {
     videoEl.preload = 'auto';
     videoEl.muted = config.muted;
     videoEl.disableRemotePlayback = true;
+    if (config.forceMono) {
+      videoMonoAudio.setForceMono(videoEl, true);
+    }
 
     const texture = new THREE.VideoTexture(videoEl);
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -439,6 +445,10 @@ export class VideoLoopScene implements VisualizerScene {
         rt.videoEl.muted = rt.config.muted;
       }
     }
+    if (patch.forceMono !== undefined) {
+      rt.config.forceMono = Boolean(patch.forceMono);
+      videoMonoAudio.setForceMono(rt.videoEl, rt.config.forceMono);
+    }
 
     if (
       !rt.probing &&
@@ -521,6 +531,40 @@ export class VideoLoopScene implements VisualizerScene {
     return created;
   }
 
+  duplicateLoop(loopId: string): VideoLoopItemConfig | null {
+    const orig = this.runtimes.get(loopId);
+    if (!orig) return null;
+    const source = this.sources.get(orig.config.sourceId);
+    if (!source) return null;
+    const origIdx = this.orderedIds.indexOf(loopId);
+
+    const created = this.addLoopInternal(
+      source,
+      {
+        label: nextCopyLabel(orig.config.label),
+        startTime: orig.config.startTime,
+        endTime: orig.config.endTime,
+        sweepBeats: orig.config.sweepBeats,
+        holdBeats: orig.config.holdBeats,
+        playStyle: orig.config.playStyle,
+        fitMode: orig.config.fitMode,
+        muted: orig.config.muted,
+        forceMono: orig.config.forceMono,
+      },
+      false,
+    );
+
+    const addedIdx = this.orderedIds.indexOf(created.id);
+    if (addedIdx >= 0 && origIdx >= 0 && addedIdx !== origIdx + 1) {
+      this.orderedIds.splice(addedIdx, 1);
+      this.orderedIds.splice(origIdx + 1, 0, created.id);
+    }
+
+    this.syncActiveSelection(false);
+    this.notify();
+    return { ...created };
+  }
+
   moveLoop(loopId: string, delta: -1 | 1): void {
     const idx = this.orderedIds.indexOf(loopId);
     if (idx === -1) return;
@@ -597,6 +641,7 @@ export class VideoLoopScene implements VisualizerScene {
     }
     rt.reverseCache.dispose();
     rt.reverseTexture.dispose();
+    videoMonoAudio.detach(rt.videoEl);
     rt.videoEl.pause();
     rt.videoEl.removeAttribute('src');
     rt.videoEl.load();
@@ -690,6 +735,7 @@ export class VideoLoopScene implements VisualizerScene {
         playStyle: item.playStyle === 'forward' ? 'forward' : 'boomerang',
         fitMode: item.fitMode === 'contain' || item.fitMode === 'fill' ? item.fitMode : 'cover',
         muted: item.muted !== false,
+        forceMono: Boolean(item.forceMono),
       };
       this.createLoopRuntime(source, config, config.endTime <= 0);
       const m = /(\d+)$/.exec(config.id);
@@ -1090,6 +1136,9 @@ export class VideoLoopScene implements VisualizerScene {
         rt.lastSeekMs = now;
       }
       if (el.paused && !el.seeking) {
+        if (!rt.config.muted && rt.config.forceMono) {
+          videoMonoAudio.resume();
+        }
         void el.play().catch(() => {});
       }
       if (isBoomerang) {
