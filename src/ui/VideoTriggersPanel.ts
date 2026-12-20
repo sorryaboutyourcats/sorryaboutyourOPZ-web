@@ -1072,7 +1072,12 @@ export class VideoTriggersPanel {
     onToggleShrinkAll: () => void;
     onSetIn: (t: number) => void;
     onSetOut: (t: number) => void;
-    onAutoSplit: (btn: HTMLButtonElement, hintEl: HTMLElement) => void;
+    onAutoSplit: (
+      btn: HTMLButtonElement,
+      gapSelect: HTMLSelectElement,
+      hintEl: HTMLElement,
+      minGapSec: number,
+    ) => void;
     getDuration: () => number;
   }): PreviewSourceRefs {
     const card = document.createElement('section');
@@ -1203,14 +1208,26 @@ export class VideoTriggersPanel {
     autoSplitBtn.className = 'video-mini-btn video-autosplit-btn';
     autoSplitBtn.textContent = '⚡ Auto-Split';
     autoSplitBtn.title =
-      'Scan this video for blank/black gaps (~0.5–1s) and automatically create clip ranges';
+      'Scan this video for blank/black gaps and automatically create clip ranges';
+
+    const gapSelect = document.createElement('select');
+    gapSelect.className = 'video-select video-autosplit-gap-select';
+    gapSelect.title = 'Minimum blank/black gap length used to split clips';
+    gapSelect.innerHTML = `
+      <option value="0.06" selected>Gap ≥ 0.06s</option>
+      <option value="0.15">Gap ≥ 0.15s</option>
+      <option value="0.35">Gap ≥ 0.35s</option>
+      <option value="0.75">Gap ≥ 0.75s</option>
+    `;
 
     const autoSplitHintEl = document.createElement('span');
     autoSplitHintEl.className = 'video-autosplit-hint';
-    autoSplitHintEl.textContent = 'Needs ~0.5–1s blank/black gaps between clips';
+    autoSplitHintEl.textContent = 'Splits on blank/black gaps (even ~2–5 frames)';
 
-    autoSplitBtn.addEventListener('click', () => opts.onAutoSplit(autoSplitBtn, autoSplitHintEl));
-    autoSplitRow.append(autoSplitBtn, autoSplitHintEl);
+    autoSplitBtn.addEventListener('click', () =>
+      opts.onAutoSplit(autoSplitBtn, gapSelect, autoSplitHintEl, Number(gapSelect.value) || 0.06),
+    );
+    autoSplitRow.append(autoSplitBtn, gapSelect, autoSplitHintEl);
 
     previewWrap.append(previewVideo, scrubberTrack, previewControls, autoSplitRow);
 
@@ -1414,19 +1431,21 @@ export class VideoTriggersPanel {
             const selId = this.selectedSliceBySource.get(source.id);
             if (selId) this.engine.updateSlice(selId, { endTime: t });
           },
-          onAutoSplit: (btn, hintEl) => {
+          onAutoSplit: (btn, gapSelect, hintEl, minGapSec) => {
             void (async () => {
               const latestSource = this.engine
                 .getSnapshot()
                 .sources.find((s) => s.id === source.id);
               if (!latestSource) return;
               btn.disabled = true;
+              gapSelect.disabled = true;
               btn.textContent = 'Scanning… 0%';
               try {
                 const segments = await detectClipsByBlackGaps(
                   latestSource.url,
                   latestSource.duration,
                   {
+                    minGapSec,
                     onProgress: (pct) => {
                       btn.textContent = `Scanning… ${pct}%`;
                     },
@@ -1455,7 +1474,7 @@ export class VideoTriggersPanel {
                     if (created[0]) this.selectedSliceBySource.set(source.id, created[0].id);
                     this.syncTriggersFromEngine(this.engine.getSnapshot());
                   }
-                  const msg = 'Found 1 clip — add ~0.5–1s black gaps between clips to split';
+                  const msg = 'Found 1 clip — add brief black gaps (~0.1s+) between clips or lower Gap ≥';
                   hintEl.textContent = msg;
                   this.setPresetStatus(msg);
                   return;
@@ -1481,6 +1500,7 @@ export class VideoTriggersPanel {
                 this.setPresetStatus(`Auto-Split failed: ${detail}`);
               } finally {
                 btn.disabled = false;
+                gapSelect.disabled = false;
                 btn.textContent = '⚡ Auto-Split';
               }
             })();
@@ -1983,19 +2003,21 @@ export class VideoTriggersPanel {
             const selId = this.selectedLoopBySource.get(source.id);
             if (selId) this.loopScene.updateLoop(selId, { endTime: t });
           },
-          onAutoSplit: (btn, hintEl) => {
+          onAutoSplit: (btn, gapSelect, hintEl, minGapSec) => {
             void (async () => {
               const latestSource = this.loopScene
                 .getSnapshot()
                 .sources.find((s) => s.id === source.id);
               if (!latestSource) return;
               btn.disabled = true;
+              gapSelect.disabled = true;
               btn.textContent = 'Scanning… 0%';
               try {
                 const segments = await detectClipsByBlackGaps(
                   latestSource.url,
                   latestSource.duration,
                   {
+                    minGapSec,
                     onProgress: (pct) => {
                       btn.textContent = `Scanning… ${pct}%`;
                     },
@@ -2024,7 +2046,7 @@ export class VideoTriggersPanel {
                     if (created[0]) this.selectedLoopBySource.set(source.id, created[0].id);
                     this.syncLoopsFromScene(this.loopScene.getSnapshot());
                   }
-                  const msg = 'Found 1 clip — add ~0.5–1s black gaps between clips to split';
+                  const msg = 'Found 1 clip — add brief black gaps (~0.1s+) between clips or lower Gap ≥';
                   hintEl.textContent = msg;
                   this.setLoopPresetStatus(msg);
                   return;
@@ -2050,6 +2072,7 @@ export class VideoTriggersPanel {
                 this.setLoopPresetStatus(`Auto-Split failed: ${detail}`);
               } finally {
                 btn.disabled = false;
+                gapSelect.disabled = false;
                 btn.textContent = '⚡ Auto-Split';
               }
             })();
