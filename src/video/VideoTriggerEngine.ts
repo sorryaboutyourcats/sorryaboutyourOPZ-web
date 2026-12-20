@@ -9,6 +9,7 @@ import type {
   MuteSnapshot,
   TapeSnapshot,
 } from '../midi/types';
+import { ReverseFrameCache } from './ReverseFrameCache';
 
 export type VideoPlayMode =
   | 'oneshot'
@@ -91,6 +92,10 @@ export interface VideoEngineSnapshot {
 interface SliceRuntime {
   config: VideoSliceConfig;
   videoEl: HTMLVideoElement;
+  reverseCanvas: HTMLCanvasElement;
+  reverseCache: ReverseFrameCache;
+  showingReverseCanvas: boolean;
+  reverseVirtualTime: number;
   active: boolean;
   direction: 1 | -1;
   lastEffectiveDir: 1 | -1;
@@ -105,8 +110,13 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 const VIDEO_EXT_REGEX = /\.(mp4|webm|mov|m4v|ogv|mkv)$/i;
 
 export const DEFAULT_SLICE_NOTES = [
-  60, 62, 64, 65, 67, 69, 71, 72, 53, 55, 57, 59,
+  60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 53, 55,
+  57, 59, 61, 63, 66, 68, 70, 73, 75, 54, 56, 58,
 ] as const;
+
+function isBoomerangMode(mode: VideoPlayMode): boolean {
+  return mode === 'boomerang' || mode === 'boomerang-oneshot' || mode === 'boomerang-gate';
+}
 
 export function formatMidiNote(note: number): string {
   const clamped = Math.max(0, Math.min(127, Math.round(note)));
@@ -290,9 +300,18 @@ export class VideoTriggerEngine {
     videoEl.volume = config.volume;
     videoEl.disableRemotePlayback = true;
 
+    const reverseCanvas = document.createElement('canvas');
+    reverseCanvas.className = 'video-trigger-layer';
+    reverseCanvas.width = 2;
+    reverseCanvas.height = 2;
+
     const rt: SliceRuntime = {
       config,
       videoEl,
+      reverseCanvas,
+      reverseCache: new ReverseFrameCache(),
+      showingReverseCanvas: false,
+      reverseVirtualTime: config.startTime,
       active: false,
       direction: 1,
       lastEffectiveDir: 1,
@@ -372,6 +391,7 @@ export class VideoTriggerEngine {
 
     this.applyLayerStyles(rt);
     this.overlayRoot.appendChild(videoEl);
+    this.overlayRoot.appendChild(reverseCanvas);
     this.runtimes.set(config.id, rt);
     return rt;
   }
@@ -427,12 +447,54 @@ export class VideoTriggerEngine {
     if (!rt.active && !rt.probing && rt.config.startTime !== prevStart) {
       this.safeSeek(rt.videoEl, rt.config.startTime);
     }
+    if (patch.startTime !== undefined || patch.endTime !== undefined) {
+      rt.reverseCache.clear();
+      rt.showingReverseCanvas = false;
+    }
     if (rt.active && rt.lastEffectiveDir === 1) {
       rt.videoEl.muted = rt.config.muted;
       rt.videoEl.volume = rt.config.volume;
     }
 
     this.notify();
+  }
+
+  replaceSourceSlices(
+    sourceId: string,
+    segments: Array<{ startTime: number; endTime: number }>,
+  ): VideoSliceConfig[] {
+    const source = this.sources.get(sourceId);
+    if (!source || segments.length === 0) return [];
+
+    for (const [id, rt] of Array.from(this.runtimes.entries())) {
+      if (rt.config.sourceId === sourceId) {
+        if (this.midiLearnSliceId === id) {
+          this.midiLearnSliceId = null;
+        }
+        this.destroyRuntime(rt);
+        this.runtimes.delete(id);
+      }
+    }
+
+    const baseName = source.name.replace(/\.[^.]+$/, '');
+    const created: VideoSliceConfig[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const cfg = this.addSliceInternal(
+        source,
+        {
+          label: `${baseName} · Clip ${i + 1}`,
+          channel: MOTION_CHANNEL,
+          startTime: seg.startTime,
+          endTime: seg.endTime,
+        },
+        false,
+      );
+      created.push({ ...cfg });
+    }
+
+    this.notify();
+    return created;
   }
 
   removeSlice(sliceId: string): void {
@@ -565,7 +627,10 @@ export class VideoTriggerEngine {
 
   private destroyRuntime(rt: SliceRuntime): void {
     rt.active = false;
+    rt.showingReverseCanvas = false;
     rt.heldKeys.clear();
+    rt.reverseCache.dispose();
+    rt.reverseCanvas.remove();
     rt.videoEl.pause();
     rt.videoEl.removeAttribute('src');
     rt.videoEl.load();
@@ -777,18 +842,23 @@ export class VideoTriggerEngine {
     rt.direction = 1;
     rt.reverseCarry = 0;
     rt.lastReverseSeekMs = 0;
+    rt.showingReverseCanvas = false;
+    delete rt.reverseCanvas.dataset.reverseTime;
 
-    const { start, span } = this.getEffectiveRange(rt);
+    const { start, end, span } = this.getEffectiveRange(rt);
     const effectiveDir: 1 | -1 = this.tapeSpeed < 0 ? -1 : 1;
     rt.lastEffectiveDir = effectiveDir;
+    rt.reverseVirtualTime = effectiveDir === 1 ? start : end;
 
     this.zCounter += 1;
-    rt.videoEl.style.zIndex = String(this.zCounter);
+    const z = String(this.zCounter);
+    rt.videoEl.style.zIndex = z;
+    rt.reverseCanvas.style.zIndex = z;
     this.applyLayerStyles(rt);
 
     const rate = this.computeEffectiveRate(rt.config, span);
     if (rt.probing) return;
-    this.safeSeek(rt.videoEl, effectiveDir === 1 ? start : start + span);
+    this.safeSeek(rt.videoEl, effectiveDir === 1 ? start : end);
 
     if (effectiveDir === 1 && Math.abs(this.tapeSpeed) >= 0.03) {
       rt.videoEl.muted = rt.config.muted;
@@ -806,9 +876,10 @@ export class VideoTriggerEngine {
     rt.direction = 1;
     rt.lastEffectiveDir = 1;
     rt.reverseCarry = 0;
+    rt.showingReverseCanvas = false;
+    delete rt.reverseCanvas.dataset.reverseTime;
     rt.videoEl.pause();
-    rt.videoEl.style.opacity = '0';
-    rt.videoEl.style.visibility = 'hidden';
+    this.applyLayerStyles(rt);
     const { start } = this.getEffectiveRange(rt);
     if (!rt.probing) {
       this.safeSeek(rt.videoEl, start);
@@ -817,14 +888,30 @@ export class VideoTriggerEngine {
 
   private applyLayerStyles(rt: SliceRuntime): void {
     const el = rt.videoEl;
+    const cv = rt.reverseCanvas;
     el.style.objectFit = rt.config.fitMode;
     el.style.mixBlendMode = rt.config.blendMode;
+    cv.style.objectFit = rt.config.fitMode;
+    cv.style.mixBlendMode = rt.config.blendMode;
+
     if (rt.active) {
-      el.style.visibility = 'visible';
-      el.style.opacity = String(rt.config.opacity);
+      const opacity = String(rt.config.opacity);
+      if (rt.showingReverseCanvas) {
+        cv.style.visibility = 'visible';
+        cv.style.opacity = opacity;
+        el.style.opacity = '0';
+        el.style.visibility = 'hidden';
+      } else {
+        el.style.visibility = 'visible';
+        el.style.opacity = opacity;
+        cv.style.opacity = '0';
+        cv.style.visibility = 'hidden';
+      }
     } else {
       el.style.opacity = '0';
       el.style.visibility = 'hidden';
+      cv.style.opacity = '0';
+      cv.style.visibility = 'hidden';
     }
   }
 
@@ -873,6 +960,9 @@ export class VideoTriggerEngine {
       if (effectiveDir !== rt.lastEffectiveDir) {
         rt.lastEffectiveDir = effectiveDir;
         if (effectiveDir === 1) {
+          rt.showingReverseCanvas = false;
+          delete rt.reverseCanvas.dataset.reverseTime;
+          this.applyLayerStyles(rt);
           el.muted = rt.config.muted;
           el.volume = rt.config.volume;
           el.playbackRate = effectiveRate;
@@ -885,6 +975,11 @@ export class VideoTriggerEngine {
       }
 
       if (effectiveDir === 1) {
+        if (rt.showingReverseCanvas) {
+          rt.showingReverseCanvas = false;
+          delete rt.reverseCanvas.dataset.reverseTime;
+          this.applyLayerStyles(rt);
+        }
         el.muted = rt.config.muted;
         el.volume = rt.config.volume;
         if (Math.abs(el.playbackRate - effectiveRate) > 0.02) {
@@ -892,6 +987,10 @@ export class VideoTriggerEngine {
         }
         if (el.paused && !el.ended && !el.seeking) {
           void el.play().catch(() => {});
+        }
+        if (isBoomerangMode(rt.config.playMode)) {
+          rt.reverseCache.invalidateIfRangeChanged(start, end);
+          rt.reverseCache.captureIfNeeded(el, start, end);
         }
         if (!el.seeking && (el.currentTime >= end - 0.02 || el.ended)) {
           const mode = rt.config.playMode;
@@ -902,30 +1001,42 @@ export class VideoTriggerEngine {
             this.safeSeek(el, start);
             void el.play().catch(() => {});
           } else {
-            // boomerang or boomerang-gate
+            // boomerang, boomerang-oneshot, or boomerang-gate
+            rt.reverseCache.captureIfNeeded(el, start, end);
             rt.direction = -1;
             rt.lastEffectiveDir = -1;
-            el.pause();
-            el.muted = true;
-            this.safeSeek(el, end);
+            rt.reverseVirtualTime = end;
             rt.reverseCarry = 0;
             rt.lastReverseSeekMs = now;
+            el.pause();
+            el.muted = true;
+
+            if (rt.reverseCache.hasFrames()) {
+              rt.reverseCache.drawClosestFrame(end, rt.reverseCanvas, true);
+              rt.reverseCanvas.dataset.reverseTime = end.toFixed(2);
+              rt.showingReverseCanvas = true;
+              this.applyLayerStyles(rt);
+              // Pre-cue <video> once to startTime so loop-back forward playback starts immediately.
+              this.safeSeek(el, start);
+            } else {
+              this.safeSeek(el, end);
+            }
           }
         }
       } else {
         if (!el.paused) el.pause();
-        rt.reverseCarry += dt * effectiveRate;
-        if (!el.seeking && now - rt.lastReverseSeekMs >= 30 && rt.reverseCarry > 0) {
-          const nextTime = el.currentTime - rt.reverseCarry;
-          rt.reverseCarry = 0;
-          rt.lastReverseSeekMs = now;
-          if (nextTime <= start + 0.015) {
+
+        if (rt.showingReverseCanvas && rt.reverseCache.hasFrames()) {
+          rt.reverseVirtualTime -= dt * effectiveRate;
+          if (rt.reverseVirtualTime <= start + 0.015) {
             const isLoopingBoomerang =
               rt.config.playMode === 'boomerang' || rt.config.playMode === 'boomerang-gate';
             if (isLoopingBoomerang && this.tapeSpeed > 0) {
               rt.direction = 1;
               rt.lastEffectiveDir = 1;
-              this.safeSeek(el, start);
+              rt.showingReverseCanvas = false;
+              delete rt.reverseCanvas.dataset.reverseTime;
+              this.applyLayerStyles(rt);
               el.muted = rt.config.muted;
               el.volume = rt.config.volume;
               el.playbackRate = effectiveRate;
@@ -934,14 +1045,47 @@ export class VideoTriggerEngine {
               this.deactivateSlice(rt);
               changed = true;
             } else if (this.tapeSpeed < 0) {
-              // Tape Reverse loops backwards cleanly
-              this.safeSeek(el, end);
+              rt.reverseVirtualTime = end;
+              rt.reverseCache.drawClosestFrame(end, rt.reverseCanvas, true);
+              rt.reverseCanvas.dataset.reverseTime = end.toFixed(2);
             } else {
               this.deactivateSlice(rt);
               changed = true;
             }
           } else {
-            this.safeSeek(el, nextTime);
+            rt.reverseCache.drawClosestFrame(rt.reverseVirtualTime, rt.reverseCanvas);
+            rt.reverseCanvas.dataset.reverseTime = rt.reverseVirtualTime.toFixed(2);
+          }
+        } else {
+          rt.reverseCarry += dt * effectiveRate;
+          if (!el.seeking && now - rt.lastReverseSeekMs >= 45 && rt.reverseCarry > 0) {
+            const nextTime = el.currentTime - rt.reverseCarry;
+            rt.reverseCarry = 0;
+            rt.lastReverseSeekMs = now;
+            if (nextTime <= start + 0.015) {
+              const isLoopingBoomerang =
+                rt.config.playMode === 'boomerang' || rt.config.playMode === 'boomerang-gate';
+              if (isLoopingBoomerang && this.tapeSpeed > 0) {
+                rt.direction = 1;
+                rt.lastEffectiveDir = 1;
+                this.safeSeek(el, start);
+                el.muted = rt.config.muted;
+                el.volume = rt.config.volume;
+                el.playbackRate = effectiveRate;
+                void el.play().catch(() => {});
+              } else if (rt.config.playMode === 'boomerang-oneshot' && this.tapeSpeed > 0) {
+                this.deactivateSlice(rt);
+                changed = true;
+              } else if (this.tapeSpeed < 0) {
+                // Tape Reverse loops backwards cleanly
+                this.safeSeek(el, end);
+              } else {
+                this.deactivateSlice(rt);
+                changed = true;
+              }
+            } else {
+              this.safeSeek(el, nextTime);
+            }
           }
         }
       }

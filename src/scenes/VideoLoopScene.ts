@@ -4,6 +4,7 @@ import type {
   MidiNoteEvent,
   TapeSnapshot,
 } from '../midi/types';
+import { ReverseFrameCache } from '../video/ReverseFrameCache';
 import { isVideoFile, type VideoSourcePersistenceMeta } from '../video/VideoTriggerEngine';
 import type { VisualizerScene } from './VisualizerScene';
 
@@ -68,6 +69,11 @@ interface LoopRuntime {
   config: VideoLoopItemConfig;
   videoEl: HTMLVideoElement;
   texture: THREE.VideoTexture;
+  reverseCanvas: HTMLCanvasElement;
+  reverseTexture: THREE.CanvasTexture;
+  reverseCache: ReverseFrameCache;
+  usingReverseTex: boolean;
+  precuedStart: boolean;
   autoEndPending: boolean;
   probing: boolean;
   lastDir: 1 | -1;
@@ -276,10 +282,24 @@ export class VideoLoopScene implements VisualizerScene {
     texture.magFilter = THREE.LinearFilter;
     texture.generateMipmaps = false;
 
+    const reverseCanvas = document.createElement('canvas');
+    reverseCanvas.width = 2;
+    reverseCanvas.height = 2;
+    const reverseTexture = new THREE.CanvasTexture(reverseCanvas);
+    reverseTexture.colorSpace = THREE.SRGBColorSpace;
+    reverseTexture.minFilter = THREE.LinearFilter;
+    reverseTexture.magFilter = THREE.LinearFilter;
+    reverseTexture.generateMipmaps = false;
+
     const rt: LoopRuntime = {
       config,
       videoEl,
       texture,
+      reverseCanvas,
+      reverseTexture,
+      reverseCache: new ReverseFrameCache(),
+      usingReverseTex: false,
+      precuedStart: false,
       autoEndPending,
       probing: false,
       lastDir: 1,
@@ -295,7 +315,7 @@ export class VideoLoopScene implements VisualizerScene {
     videoEl.addEventListener('seeked', markTexDirty);
     videoEl.addEventListener('loadeddata', () => {
       markTexDirty();
-      if (this.activeItemId === config.id && this.sceneActive) {
+      if (this.activeItemId === config.id && this.sceneActive && !rt.usingReverseTex) {
         this.bindActiveMaterial(rt);
       }
     });
@@ -428,7 +448,77 @@ export class VideoLoopScene implements VisualizerScene {
       this.safeSeek(rt.videoEl, rt.config.startTime);
     }
 
+    if (patch.startTime !== undefined || patch.endTime !== undefined) {
+      rt.reverseCache.clear();
+      rt.usingReverseTex = false;
+      rt.precuedStart = false;
+    }
+
     this.notify();
+  }
+
+  replaceSourceLoops(
+    sourceId: string,
+    segments: Array<{ startTime: number; endTime: number }>,
+  ): VideoLoopItemConfig[] {
+    const source = this.sources.get(sourceId);
+    if (!source || segments.length === 0) return [];
+
+    // Remember the position of the first loop belonging to this source so sequence order is preserved.
+    let insertAt = this.orderedIds.findIndex(
+      (lid) => this.runtimes.get(lid)?.config.sourceId === sourceId,
+    );
+    if (insertAt < 0) insertAt = this.orderedIds.length;
+
+    for (let i = this.orderedIds.length - 1; i >= 0; i--) {
+      const lid = this.orderedIds[i];
+      const rt = this.runtimes.get(lid);
+      if (rt && rt.config.sourceId === sourceId) {
+        this.destroyRuntime(rt);
+        this.runtimes.delete(lid);
+        this.orderedIds.splice(i, 1);
+        if (this.activeItemId === lid) {
+          this.activeItemId = null;
+          this.activeIndex = -1;
+          this.quadMesh.material = this.standbyMaterial;
+        }
+      }
+    }
+
+    const baseName = source.name.replace(/\.[^.]+$/, '');
+    const created: VideoLoopItemConfig[] = [];
+    const createdIds: string[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const cfg = this.addLoopInternal(
+        source,
+        {
+          label: `${baseName} · Loop ${i + 1}`,
+          startTime: seg.startTime,
+          endTime: seg.endTime,
+          sweepBeats: 1,
+          holdBeats: 8,
+          playStyle: 'boomerang',
+          fitMode: 'cover',
+          muted: true,
+        },
+        false,
+      );
+      created.push({ ...cfg });
+      createdIds.push(cfg.id);
+    }
+
+    // Move newly appended IDs to the original insertion slot.
+    if (insertAt < this.orderedIds.length - createdIds.length) {
+      const tailStart = this.orderedIds.length - createdIds.length;
+      const tail = this.orderedIds.splice(tailStart, createdIds.length);
+      this.orderedIds.splice(Math.min(insertAt, this.orderedIds.length), 0, ...tail);
+    }
+
+    this.totalBeats = 0;
+    this.syncActiveSelection(true);
+    this.notify();
+    return created;
   }
 
   moveLoop(loopId: string, delta: -1 | 1): void {
@@ -501,10 +591,12 @@ export class VideoLoopScene implements VisualizerScene {
   }
 
   private destroyRuntime(rt: LoopRuntime): void {
-    if (this.videoMaterial.map === rt.texture) {
+    if (this.videoMaterial.map === rt.texture || this.videoMaterial.map === rt.reverseTexture) {
       this.videoMaterial.map = null;
       this.videoMaterial.needsUpdate = true;
     }
+    rt.reverseCache.dispose();
+    rt.reverseTexture.dispose();
     rt.videoEl.pause();
     rt.videoEl.removeAttribute('src');
     rt.videoEl.load();
@@ -714,6 +806,7 @@ export class VideoLoopScene implements VisualizerScene {
 
   private bindActiveMaterial(rt: LoopRuntime): void {
     if (rt.videoEl.readyState >= rt.videoEl.HAVE_CURRENT_DATA) {
+      rt.usingReverseTex = false;
       this.videoMaterial.map = rt.texture;
       this.videoMaterial.needsUpdate = true;
       rt.texture.needsUpdate = true;
@@ -742,6 +835,8 @@ export class VideoLoopScene implements VisualizerScene {
       const outgoing = this.runtimes.get(prevId);
       if (outgoing) {
         outgoing.videoEl.pause();
+        outgoing.usingReverseTex = false;
+        outgoing.precuedStart = false;
         if (!outgoing.probing) {
           this.safeSeek(outgoing.videoEl, this.getEffectiveRange(outgoing).start);
         }
@@ -758,6 +853,8 @@ export class VideoLoopScene implements VisualizerScene {
       if (changed || forceSeekStart) {
         incoming.lastDir = 1;
         incoming.lastSeekMs = 0;
+        incoming.usingReverseTex = false;
+        incoming.precuedStart = false;
         if (!incoming.probing) {
           this.safeSeek(incoming.videoEl, this.getEffectiveRange(incoming).start);
         }
@@ -956,7 +1053,7 @@ export class VideoLoopScene implements VisualizerScene {
       return;
     }
 
-    const { start, span } = this.getEffectiveRange(rt);
+    const { start, end, span } = this.getEffectiveRange(rt);
     const sweepBeats = Math.max(0.25, rt.config.sweepBeats);
     const phase = pos.localBeat / sweepBeats;
     const halfIdx = Math.floor(phase);
@@ -976,23 +1073,63 @@ export class VideoLoopScene implements VisualizerScene {
     const effectiveRate = clamp((span / (sweepBeats * beatSec)) * Math.abs(this.tapeSpeed), 0.12, 6.0);
 
     if (effectiveDir === 1) {
+      const wasPrecued = rt.precuedStart;
+      rt.precuedStart = false;
+      if (rt.usingReverseTex || this.videoMaterial.map !== rt.texture) {
+        this.videoMaterial.map = rt.texture;
+        this.videoMaterial.needsUpdate = true;
+        rt.texture.needsUpdate = true;
+        rt.usingReverseTex = false;
+      }
       el.muted = rt.config.muted;
       if (Math.abs(el.playbackRate - effectiveRate) > 0.025) {
         el.playbackRate = effectiveRate;
       }
-      if (dirFlipped || Math.abs(el.currentTime - targetTime) > 0.14) {
+      if ((dirFlipped && !wasPrecued) || Math.abs(el.currentTime - targetTime) > 0.14) {
         this.safeSeek(el, targetTime);
         rt.lastSeekMs = now;
       }
       if (el.paused && !el.seeking) {
         void el.play().catch(() => {});
       }
+      if (isBoomerang) {
+        rt.reverseCache.invalidateIfRangeChanged(start, end);
+        rt.reverseCache.captureIfNeeded(el, start, end);
+      }
     } else {
       if (!el.paused) el.pause();
       el.muted = true;
-      if (!el.seeking && (dirFlipped || now - rt.lastSeekMs >= 28)) {
-        this.safeSeek(el, targetTime);
-        rt.lastSeekMs = now;
+      if (rt.reverseCache.hasFrames()) {
+        if (dirFlipped) {
+          rt.reverseCache.captureIfNeeded(el, start, end);
+        }
+        const redrew = rt.reverseCache.drawClosestFrame(
+          targetTime,
+          rt.reverseCanvas,
+          !rt.usingReverseTex,
+        );
+        if (redrew || !rt.usingReverseTex) {
+          rt.reverseTexture.needsUpdate = true;
+        }
+        if (!rt.usingReverseTex) {
+          this.videoMaterial.map = rt.reverseTexture;
+          this.videoMaterial.needsUpdate = true;
+          rt.usingReverseTex = true;
+        }
+        if (!rt.precuedStart) {
+          this.safeSeek(el, start);
+          rt.precuedStart = true;
+        }
+      } else {
+        if (rt.usingReverseTex || this.videoMaterial.map !== rt.texture) {
+          this.videoMaterial.map = rt.texture;
+          this.videoMaterial.needsUpdate = true;
+          rt.usingReverseTex = false;
+        }
+        if (!el.seeking && (dirFlipped || now - rt.lastSeekMs >= 45)) {
+          this.safeSeek(el, targetTime);
+          rt.lastSeekMs = now;
+        }
       }
     }
   }

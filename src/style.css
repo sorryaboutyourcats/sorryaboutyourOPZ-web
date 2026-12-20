@@ -1299,4 +1299,36 @@ html.xr-ar-active #stage-canvas {
   flex-shrink: 0;
 }
 
+/* Auto-Split row below source preview controls */
+.video-autosplit-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  flex-wrap: wrap;
+}
+
+.video-autosplit-btn {
+  border-color: rgba(245, 166, 35, 0.45);
+  color: var(--opz-amber);
+  background: rgba(245, 166, 35, 0.1);
+}
+
+.video-autosplit-btn:hover:not(:disabled) {
+  background: rgba(245, 166, 35, 0.22);
+  border-color: var(--opz-amber);
+  color: #fde68a;
+}
+
+.video-autosplit-hint {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  line-height: 1.3;
+  flex: 1;
+  min-width: 140px;
+}
+
+
 

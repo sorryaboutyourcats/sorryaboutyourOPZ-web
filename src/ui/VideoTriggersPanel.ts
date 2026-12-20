@@ -13,6 +13,7 @@ import {
   VideoPresetStore,
   type VideoPresetSummary,
 } from '../video/VideoPresetStore';
+import { detectClipsByBlackGaps } from '../video/VideoBlackGapSplitter';
 import {
   formatMidiNote,
   type VideoBlendMode,
@@ -104,9 +105,8 @@ function formatTriggerSummary(slice: VideoSliceConfig): string {
   return `${ch}${note} · ${slice.startTime.toFixed(1)}–${slice.endTime.toFixed(1)}s`;
 }
 
-function formatLoopSummary(item: VideoLoopItemConfig, orderIndex: number): string {
-  const tag = orderIndex >= 0 ? `#${orderIndex + 1} · ` : '';
-  return `${tag}${item.startTime.toFixed(1)}–${item.endTime.toFixed(1)}s · ${formatBeatsCompact(item.sweepBeats)}×${formatBeatsCompact(item.holdBeats)}`;
+function formatLoopSummary(item: VideoLoopItemConfig): string {
+  return `${item.startTime.toFixed(1)}–${item.endTime.toFixed(1)}s · ${formatBeatsCompact(item.sweepBeats)}×${formatBeatsCompact(item.holdBeats)}`;
 }
 
 function triggerConfigFingerprint(snap: VideoEngineSnapshot): string {
@@ -1072,6 +1072,7 @@ export class VideoTriggersPanel {
     onToggleShrinkAll: () => void;
     onSetIn: (t: number) => void;
     onSetOut: (t: number) => void;
+    onAutoSplit: (btn: HTMLButtonElement, hintEl: HTMLElement) => void;
     getDuration: () => number;
   }): PreviewSourceRefs {
     const card = document.createElement('section');
@@ -1193,7 +1194,25 @@ export class VideoTriggersPanel {
 
     inOutBtns.append(setInBtn, setOutBtn);
     previewControls.append(leftBtns, inOutBtns);
-    previewWrap.append(previewVideo, scrubberTrack, previewControls);
+
+    const autoSplitRow = document.createElement('div');
+    autoSplitRow.className = 'video-autosplit-row';
+
+    const autoSplitBtn = document.createElement('button');
+    autoSplitBtn.type = 'button';
+    autoSplitBtn.className = 'video-mini-btn video-autosplit-btn';
+    autoSplitBtn.textContent = '⚡ Auto-Split';
+    autoSplitBtn.title =
+      'Scan this video for blank/black gaps (~0.5–1s) and automatically create clip ranges';
+
+    const autoSplitHintEl = document.createElement('span');
+    autoSplitHintEl.className = 'video-autosplit-hint';
+    autoSplitHintEl.textContent = 'Needs ~0.5–1s blank/black gaps between clips';
+
+    autoSplitBtn.addEventListener('click', () => opts.onAutoSplit(autoSplitBtn, autoSplitHintEl));
+    autoSplitRow.append(autoSplitBtn, autoSplitHintEl);
+
+    previewWrap.append(previewVideo, scrubberTrack, previewControls, autoSplitRow);
 
     scrubber.addEventListener('input', () => {
       const t = Number(scrubber.value);
@@ -1394,6 +1413,77 @@ export class VideoTriggersPanel {
           onSetOut: (t) => {
             const selId = this.selectedSliceBySource.get(source.id);
             if (selId) this.engine.updateSlice(selId, { endTime: t });
+          },
+          onAutoSplit: (btn, hintEl) => {
+            void (async () => {
+              const latestSource = this.engine
+                .getSnapshot()
+                .sources.find((s) => s.id === source.id);
+              if (!latestSource) return;
+              btn.disabled = true;
+              btn.textContent = 'Scanning… 0%';
+              try {
+                const segments = await detectClipsByBlackGaps(
+                  latestSource.url,
+                  latestSource.duration,
+                  {
+                    onProgress: (pct) => {
+                      btn.textContent = `Scanning… ${pct}%`;
+                    },
+                  },
+                );
+                const snapNow = this.engine.getSnapshot();
+                if (!snapNow.sources.some((s) => s.id === source.id)) return;
+
+                if (segments.length === 0) {
+                  const msg = 'No clips found (video looked all blank)';
+                  hintEl.textContent = msg;
+                  this.setPresetStatus(msg);
+                  return;
+                }
+
+                if (segments.length === 1) {
+                  const existing = snapNow.slices.filter((sl) => sl.sourceId === source.id);
+                  if (existing.length === 1) {
+                    this.engine.updateSlice(existing[0].id, {
+                      startTime: segments[0].startTime,
+                      endTime: segments[0].endTime,
+                    });
+                    this.selectedSliceBySource.set(source.id, existing[0].id);
+                  } else {
+                    const created = this.engine.replaceSourceSlices(source.id, segments);
+                    if (created[0]) this.selectedSliceBySource.set(source.id, created[0].id);
+                    this.syncTriggersFromEngine(this.engine.getSnapshot());
+                  }
+                  const msg = 'Found 1 clip — add ~0.5–1s black gaps between clips to split';
+                  hintEl.textContent = msg;
+                  this.setPresetStatus(msg);
+                  return;
+                }
+
+                const created = this.engine.replaceSourceSlices(source.id, segments);
+                if (created.length > 0) {
+                  this.selectedSliceBySource.set(source.id, created[0].id);
+                  if (created.length >= 4) {
+                    for (let i = 1; i < created.length; i++) {
+                      this.collapsedSliceIds.add(created[i].id);
+                    }
+                  }
+                  this.syncTriggersFromEngine(this.engine.getSnapshot());
+                }
+                hintEl.textContent = `Created ${created.length} triggers!`;
+                this.setPresetStatus(
+                  `Auto-Split created ${created.length} triggers from ${latestSource.name}.`,
+                );
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                hintEl.textContent = 'Auto-Split failed — check video format';
+                this.setPresetStatus(`Auto-Split failed: ${detail}`);
+              } finally {
+                btn.disabled = false;
+                btn.textContent = '⚡ Auto-Split';
+              }
+            })();
           },
           getDuration: () =>
             this.engine.getSnapshot().sources.find((s) => s.id === source.id)?.duration ?? 0,
@@ -1893,6 +1983,77 @@ export class VideoTriggersPanel {
             const selId = this.selectedLoopBySource.get(source.id);
             if (selId) this.loopScene.updateLoop(selId, { endTime: t });
           },
+          onAutoSplit: (btn, hintEl) => {
+            void (async () => {
+              const latestSource = this.loopScene
+                .getSnapshot()
+                .sources.find((s) => s.id === source.id);
+              if (!latestSource) return;
+              btn.disabled = true;
+              btn.textContent = 'Scanning… 0%';
+              try {
+                const segments = await detectClipsByBlackGaps(
+                  latestSource.url,
+                  latestSource.duration,
+                  {
+                    onProgress: (pct) => {
+                      btn.textContent = `Scanning… ${pct}%`;
+                    },
+                  },
+                );
+                const snapNow = this.loopScene.getSnapshot();
+                if (!snapNow.sources.some((s) => s.id === source.id)) return;
+
+                if (segments.length === 0) {
+                  const msg = 'No clips found (video looked all blank)';
+                  hintEl.textContent = msg;
+                  this.setLoopPresetStatus(msg);
+                  return;
+                }
+
+                if (segments.length === 1) {
+                  const existing = snapNow.items.filter((it) => it.sourceId === source.id);
+                  if (existing.length === 1) {
+                    this.loopScene.updateLoop(existing[0].id, {
+                      startTime: segments[0].startTime,
+                      endTime: segments[0].endTime,
+                    });
+                    this.selectedLoopBySource.set(source.id, existing[0].id);
+                  } else {
+                    const created = this.loopScene.replaceSourceLoops(source.id, segments);
+                    if (created[0]) this.selectedLoopBySource.set(source.id, created[0].id);
+                    this.syncLoopsFromScene(this.loopScene.getSnapshot());
+                  }
+                  const msg = 'Found 1 clip — add ~0.5–1s black gaps between clips to split';
+                  hintEl.textContent = msg;
+                  this.setLoopPresetStatus(msg);
+                  return;
+                }
+
+                const created = this.loopScene.replaceSourceLoops(source.id, segments);
+                if (created.length > 0) {
+                  this.selectedLoopBySource.set(source.id, created[0].id);
+                  if (created.length >= 4) {
+                    for (let i = 1; i < created.length; i++) {
+                      this.collapsedLoopIds.add(created[i].id);
+                    }
+                  }
+                  this.syncLoopsFromScene(this.loopScene.getSnapshot());
+                }
+                hintEl.textContent = `Created ${created.length} loops!`;
+                this.setLoopPresetStatus(
+                  `Auto-Split created ${created.length} loops from ${latestSource.name}.`,
+                );
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                hintEl.textContent = 'Auto-Split failed — check video format';
+                this.setLoopPresetStatus(`Auto-Split failed: ${detail}`);
+              } finally {
+                btn.disabled = false;
+                btn.textContent = '⚡ Auto-Split';
+              }
+            })();
+          },
           getDuration: () =>
             this.loopScene.getSnapshot().sources.find((s) => s.id === source.id)?.duration ?? 0,
         });
@@ -1921,10 +2082,16 @@ export class VideoTriggersPanel {
     for (const source of snap.sources) {
       const srcRefs = this.loopSourceDom.get(source.id);
       if (!srcRefs) continue;
+      let cursor: Element | null = srcRefs.listEl.firstElementChild;
       for (const item of snap.items) {
         if (item.sourceId !== source.id) continue;
         const refs = this.loopDom.get(item.id);
-        if (refs) srcRefs.listEl.appendChild(refs.card);
+        if (!refs) continue;
+        if (refs.card !== cursor) {
+          srcRefs.listEl.insertBefore(refs.card, cursor);
+        } else {
+          cursor = cursor.nextElementSibling;
+        }
       }
     }
 
@@ -1952,7 +2119,7 @@ export class VideoTriggersPanel {
       refs.collapseBtn.textContent = isCollapsed ? '▸' : '▾';
       refs.collapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
       refs.orderBadge.textContent = `#${orderIdx + 1}`;
-      refs.summaryEl.textContent = formatLoopSummary(item, orderIdx);
+      refs.summaryEl.textContent = formatLoopSummary(item);
       refs.upBtn.disabled = orderIdx <= 0;
       refs.downBtn.disabled = orderIdx >= snap.items.length - 1;
 
