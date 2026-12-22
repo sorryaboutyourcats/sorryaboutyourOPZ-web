@@ -1330,12 +1330,25 @@ html.xr-ar-active #stage-canvas {
   min-width: 140px;
 }
 
-.video-autosplit-gap-select {
+.video-autosplit-gap-select,
+.video-autosplit-mode-select,
+.video-autosplit-count-select {
   width: auto;
-  min-width: 96px;
   padding: 3px 6px;
   font-size: 10px;
   flex-shrink: 0;
+}
+
+.video-autosplit-mode-select {
+  min-width: 96px;
+}
+
+.video-autosplit-count-select {
+  min-width: 72px;
+}
+
+.video-autosplit-gap-select {
+  min-width: 96px;
 }
 
 .video-audio-btns {

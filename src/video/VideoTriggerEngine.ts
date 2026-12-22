@@ -84,6 +84,15 @@ export interface VideoSliceConfig {
   cubeSide: VideoCubeSide;
 }
 
+export interface VideoAutoSplitSegment {
+  startTime: number;
+  endTime: number;
+  label?: string;
+  playMode?: VideoPlayMode;
+  syncBeats?: number;
+  speed?: number;
+}
+
 export interface PersistedVideoState {
   enabled: boolean;
   sources: Array<{
@@ -596,7 +605,7 @@ export class VideoTriggerEngine {
 
   replaceSourceSlices(
     sourceId: string,
-    segments: Array<{ startTime: number; endTime: number }>,
+    segments: VideoAutoSplitSegment[],
   ): VideoSliceConfig[] {
     const source = this.sources.get(sourceId);
     if (!source || segments.length === 0) return [];
@@ -618,10 +627,13 @@ export class VideoTriggerEngine {
       const cfg = this.addSliceInternal(
         source,
         {
-          label: `${baseName} · Clip ${i + 1}`,
+          label: seg.label ?? `${baseName} · Clip ${i + 1}`,
           channel: MOTION_CHANNEL,
           startTime: seg.startTime,
           endTime: seg.endTime,
+          ...(seg.playMode !== undefined ? { playMode: seg.playMode } : {}),
+          ...(seg.syncBeats !== undefined ? { syncBeats: seg.syncBeats } : {}),
+          ...(seg.speed !== undefined ? { speed: seg.speed } : {}),
         },
         false,
       );

@@ -48,6 +48,15 @@ export interface VideoLoopItemConfig {
   cubeSide: VideoCubeSide;
 }
 
+export interface LoopAutoSplitSegment {
+  startTime: number;
+  endTime: number;
+  label?: string;
+  playStyle?: VideoLoopStyle;
+  sweepBeats?: number;
+  holdBeats?: number;
+}
+
 export interface PersistedLoopState {
   sources: Array<{
     meta: VideoSourcePersistenceMeta;
@@ -547,7 +556,7 @@ export class VideoLoopScene implements VisualizerScene {
 
   replaceSourceLoops(
     sourceId: string,
-    segments: Array<{ startTime: number; endTime: number }>,
+    segments: LoopAutoSplitSegment[],
   ): VideoLoopItemConfig[] {
     const source = this.sources.get(sourceId);
     if (!source || segments.length === 0) return [];
@@ -581,12 +590,12 @@ export class VideoLoopScene implements VisualizerScene {
       const cfg = this.addLoopInternal(
         source,
         {
-          label: `${baseName} · Loop ${i + 1}`,
+          label: seg.label ?? `${baseName} · Loop ${i + 1}`,
           startTime: seg.startTime,
           endTime: seg.endTime,
-          sweepBeats: 1,
-          holdBeats: 8,
-          playStyle: 'boomerang',
+          sweepBeats: seg.sweepBeats ?? 1,
+          holdBeats: seg.holdBeats ?? 8,
+          playStyle: seg.playStyle ?? 'boomerang',
           fitMode: 'cover',
           muted: true,
           cubeSide: 'all',

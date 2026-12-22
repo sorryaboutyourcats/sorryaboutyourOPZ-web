@@ -15,6 +15,7 @@ import {
   type VideoPresetSummary,
 } from '../video/VideoPresetStore';
 import { detectClipsByBlackGaps } from '../video/VideoBlackGapSplitter';
+import { analyzeVideoForSmartVj, type AutoSplitMode } from '../video/SmartVjAnalyzer';
 import {
   formatMidiNote,
   type VideoBlendMode,
@@ -1295,12 +1296,14 @@ export class VideoTriggersPanel {
     onToggleShrinkAll: () => void;
     onSetIn: (t: number) => void;
     onSetOut: (t: number) => void;
-    onAutoSplit: (
-      btn: HTMLButtonElement,
-      gapSelect: HTMLSelectElement,
-      hintEl: HTMLElement,
-      minGapSec: number,
-    ) => void;
+    onAutoSplit: (args: {
+      btn: HTMLButtonElement;
+      controls: HTMLSelectElement[];
+      hintEl: HTMLElement;
+      mode: AutoSplitMode;
+      minGapSec: number;
+      maxClips: number;
+    }) => void;
     getDuration: () => number;
   }): PreviewSourceRefs {
     const card = document.createElement('section');
@@ -1429,12 +1432,31 @@ export class VideoTriggersPanel {
     const autoSplitBtn = document.createElement('button');
     autoSplitBtn.type = 'button';
     autoSplitBtn.className = 'video-mini-btn video-autosplit-btn';
-    autoSplitBtn.textContent = '⚡ Auto-Split';
+    autoSplitBtn.textContent = '✨ Smart Split';
     autoSplitBtn.title =
-      'Scan this video for blank/black gaps and automatically create clip ranges';
+      'Analyze this video visually for scene cuts, high-motion loops, and unique angles (or switch to Black Gaps)';
+
+    const modeSelect = document.createElement('select');
+    modeSelect.className = 'video-select video-autosplit-mode-select';
+    modeSelect.title = 'Choose automatic clip detection mode';
+    modeSelect.innerHTML = `
+      <option value="smart" selected>✨ Smart VJ</option>
+      <option value="gaps">⬛ Black Gaps</option>
+    `;
+
+    const countSelect = document.createElement('select');
+    countSelect.className = 'video-select video-autosplit-count-select';
+    countSelect.title = 'Maximum smart clips to keep';
+    countSelect.innerHTML = `
+      <option value="6">Up to 6</option>
+      <option value="8" selected>Up to 8</option>
+      <option value="12">Up to 12</option>
+      <option value="16">Up to 16</option>
+      <option value="24">Up to 24</option>
+    `;
 
     const gapSelect = document.createElement('select');
-    gapSelect.className = 'video-select video-autosplit-gap-select';
+    gapSelect.className = 'video-select video-autosplit-gap-select hidden';
     gapSelect.title = 'Minimum blank/black gap length used to split clips';
     gapSelect.innerHTML = `
       <option value="0.06" selected>Gap ≥ 0.06s</option>
@@ -1445,12 +1467,30 @@ export class VideoTriggersPanel {
 
     const autoSplitHintEl = document.createElement('span');
     autoSplitHintEl.className = 'video-autosplit-hint';
-    autoSplitHintEl.textContent = 'Splits on blank/black gaps (even ~2–5 frames)';
+    autoSplitHintEl.textContent = 'Sees cuts, motion & skips dupes — no black gaps needed';
+
+    const syncAutoSplitModeUi = (): void => {
+      const isSmart = modeSelect.value !== 'gaps';
+      countSelect.classList.toggle('hidden', !isSmart);
+      gapSelect.classList.toggle('hidden', isSmart);
+      autoSplitBtn.textContent = isSmart ? '✨ Smart Split' : '⚡ Auto-Split';
+      autoSplitHintEl.textContent = isSmart
+        ? 'Sees cuts, motion & skips dupes — no black gaps needed'
+        : 'Splits on blank/black gaps (even ~2–5 frames)';
+    };
+    modeSelect.addEventListener('change', syncAutoSplitModeUi);
 
     autoSplitBtn.addEventListener('click', () =>
-      opts.onAutoSplit(autoSplitBtn, gapSelect, autoSplitHintEl, Number(gapSelect.value) || 0.06),
+      opts.onAutoSplit({
+        btn: autoSplitBtn,
+        controls: [modeSelect, countSelect, gapSelect],
+        hintEl: autoSplitHintEl,
+        mode: (modeSelect.value === 'gaps' ? 'gaps' : 'smart') as AutoSplitMode,
+        minGapSec: Number(gapSelect.value) || 0.06,
+        maxClips: Number(countSelect.value) || 8,
+      }),
     );
-    autoSplitRow.append(autoSplitBtn, gapSelect, autoSplitHintEl);
+    autoSplitRow.append(autoSplitBtn, modeSelect, countSelect, gapSelect, autoSplitHintEl);
 
     previewWrap.append(previewVideo, scrubberTrack, previewControls, autoSplitRow);
 
@@ -1664,16 +1704,66 @@ export class VideoTriggersPanel {
               this.engine.updateSlice(selId, { endTime: t });
             }
           },
-          onAutoSplit: (btn, gapSelect, hintEl, minGapSec) => {
+          onAutoSplit: ({ btn, controls, hintEl, mode, minGapSec, maxClips }) => {
             void (async () => {
               const latestSource = this.engine
                 .getSnapshot()
                 .sources.find((s) => s.id === source.id);
               if (!latestSource) return;
+              const isSmart = mode === 'smart';
               btn.disabled = true;
-              gapSelect.disabled = true;
-              btn.textContent = 'Scanning… 0%';
+              for (const ctl of controls) ctl.disabled = true;
+              btn.textContent = isSmart ? 'Analyzing… 0%' : 'Scanning… 0%';
               try {
+                if (isSmart) {
+                  const snapBefore = this.engine.getSnapshot();
+                  const result = await analyzeVideoForSmartVj(
+                    latestSource.url,
+                    latestSource.duration,
+                    {
+                      target: 'triggers',
+                      bpm: snapBefore.currentBpm,
+                      maxClips,
+                      onProgress: (pct) => {
+                        btn.textContent = `Analyzing… ${pct}%`;
+                      },
+                    },
+                  );
+                  const snapNow = this.engine.getSnapshot();
+                  if (!snapNow.sources.some((s) => s.id === source.id)) return;
+
+                  if (result.clips.length === 0) {
+                    hintEl.textContent = result.summary;
+                    this.setPresetStatus(result.summary);
+                    return;
+                  }
+
+                  this.pushTriggerUndo();
+                  const baseName = latestSource.name.replace(/\.[^.]+$/, '');
+                  const created = this.engine.replaceSourceSlices(
+                    source.id,
+                    result.clips.map((c, idx) => ({
+                      startTime: c.startTime,
+                      endTime: c.endTime,
+                      label: `${baseName} · #${idx + 1} ${c.tag}`,
+                      playMode: c.playMode,
+                      syncBeats: c.syncBeats,
+                    })),
+                  );
+                  if (created.length > 0) {
+                    this.selectedSliceBySource.set(source.id, created[0].id);
+                    if (created.length >= 4) {
+                      for (let i = 1; i < created.length; i++) {
+                        this.collapsedSliceIds.add(created[i].id);
+                      }
+                    }
+                    this.syncTriggersFromEngine(this.engine.getSnapshot());
+                  }
+                  hintEl.textContent = result.summary;
+                  this.setPresetStatus(result.summary);
+                  return;
+                }
+
                 const segments = await detectClipsByBlackGaps(
                   latestSource.url,
                   latestSource.duration,
@@ -1709,7 +1799,7 @@ export class VideoTriggersPanel {
                     if (created[0]) this.selectedSliceBySource.set(source.id, created[0].id);
                     this.syncTriggersFromEngine(this.engine.getSnapshot());
                   }
-                  const msg = 'Found 1 clip — add brief black gaps (~0.1s+) between clips or lower Gap ≥';
+                  const msg = 'Found 1 clip — try Smart VJ mode or lower Gap ≥';
                   hintEl.textContent = msg;
                   this.setPresetStatus(msg);
                   return;
@@ -1731,12 +1821,14 @@ export class VideoTriggersPanel {
                 );
               } catch (err) {
                 const detail = err instanceof Error ? err.message : String(err);
-                hintEl.textContent = 'Auto-Split failed — check video format';
-                this.setPresetStatus(`Auto-Split failed: ${detail}`);
+                hintEl.textContent = isSmart
+                  ? 'Smart Split failed — check video format'
+                  : 'Auto-Split failed — check video format';
+                this.setPresetStatus(`Split failed: ${detail}`);
               } finally {
                 btn.disabled = false;
-                gapSelect.disabled = false;
-                btn.textContent = '⚡ Auto-Split';
+                for (const ctl of controls) ctl.disabled = false;
+                btn.textContent = isSmart ? '✨ Smart Split' : '⚡ Auto-Split';
               }
             })();
           },
@@ -2433,16 +2525,67 @@ export class VideoTriggersPanel {
               this.loopScene.updateLoop(selId, { endTime: t });
             }
           },
-          onAutoSplit: (btn, gapSelect, hintEl, minGapSec) => {
+          onAutoSplit: ({ btn, controls, hintEl, mode, minGapSec, maxClips }) => {
             void (async () => {
               const latestSource = this.loopScene
                 .getSnapshot()
                 .sources.find((s) => s.id === source.id);
               if (!latestSource) return;
+              const isSmart = mode === 'smart';
               btn.disabled = true;
-              gapSelect.disabled = true;
-              btn.textContent = 'Scanning… 0%';
+              for (const ctl of controls) ctl.disabled = true;
+              btn.textContent = isSmart ? 'Analyzing… 0%' : 'Scanning… 0%';
               try {
+                if (isSmart) {
+                  const snapBefore = this.loopScene.getSnapshot();
+                  const result = await analyzeVideoForSmartVj(
+                    latestSource.url,
+                    latestSource.duration,
+                    {
+                      target: 'loops',
+                      bpm: snapBefore.currentBpm,
+                      maxClips,
+                      onProgress: (pct) => {
+                        btn.textContent = `Analyzing… ${pct}%`;
+                      },
+                    },
+                  );
+                  const snapNow = this.loopScene.getSnapshot();
+                  if (!snapNow.sources.some((s) => s.id === source.id)) return;
+
+                  if (result.clips.length === 0) {
+                    hintEl.textContent = result.summary;
+                    this.setLoopPresetStatus(result.summary);
+                    return;
+                  }
+
+                  this.pushLoopUndo();
+                  const baseName = latestSource.name.replace(/\.[^.]+$/, '');
+                  const created = this.loopScene.replaceSourceLoops(
+                    source.id,
+                    result.clips.map((c, idx) => ({
+                      startTime: c.startTime,
+                      endTime: c.endTime,
+                      label: `${baseName} · #${idx + 1} ${c.tag}`,
+                      playStyle: c.loopStyle,
+                      sweepBeats: c.loopSweepBeats,
+                      holdBeats: c.loopHoldBeats,
+                    })),
+                  );
+                  if (created.length > 0) {
+                    this.selectedLoopBySource.set(source.id, created[0].id);
+                    if (created.length >= 4) {
+                      for (let i = 1; i < created.length; i++) {
+                        this.collapsedLoopIds.add(created[i].id);
+                      }
+                    }
+                    this.syncLoopsFromScene(this.loopScene.getSnapshot());
+                  }
+                  hintEl.textContent = result.summary;
+                  this.setLoopPresetStatus(result.summary);
+                  return;
+                }
+
                 const segments = await detectClipsByBlackGaps(
                   latestSource.url,
                   latestSource.duration,
@@ -2478,7 +2621,7 @@ export class VideoTriggersPanel {
                     if (created[0]) this.selectedLoopBySource.set(source.id, created[0].id);
                     this.syncLoopsFromScene(this.loopScene.getSnapshot());
                   }
-                  const msg = 'Found 1 clip — add brief black gaps (~0.1s+) between clips or lower Gap ≥';
+                  const msg = 'Found 1 clip — try Smart VJ mode or lower Gap ≥';
                   hintEl.textContent = msg;
                   this.setLoopPresetStatus(msg);
                   return;
@@ -2500,12 +2643,14 @@ export class VideoTriggersPanel {
                 );
               } catch (err) {
                 const detail = err instanceof Error ? err.message : String(err);
-                hintEl.textContent = 'Auto-Split failed — check video format';
-                this.setLoopPresetStatus(`Auto-Split failed: ${detail}`);
+                hintEl.textContent = isSmart
+                  ? 'Smart Split failed — check video format'
+                  : 'Auto-Split failed — check video format';
+                this.setLoopPresetStatus(`Split failed: ${detail}`);
               } finally {
                 btn.disabled = false;
-                gapSelect.disabled = false;
-                btn.textContent = '⚡ Auto-Split';
+                for (const ctl of controls) ctl.disabled = false;
+                btn.textContent = isSmart ? '✨ Smart Split' : '⚡ Auto-Split';
               }
             })();
           },
