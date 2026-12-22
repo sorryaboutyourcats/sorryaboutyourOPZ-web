@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { FxState } from './FxState';
 import type { TapeSnapshot } from '../midi/types';
+import type { VideoCubeSide } from '../video/VideoTriggerEngine';
 import {
   createAnalogGlitchMaterial,
   createAsciiMaterial,
@@ -31,6 +32,7 @@ export interface VideoOverlayLayer {
   opacity: number;
   blendMode: number;
   fitMode: number;
+  cubeSide?: VideoCubeSide;
 }
 
 const BLOOM_LEVELS = 5;

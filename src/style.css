@@ -1401,5 +1401,16 @@ html.xr-ar-active #stage-canvas {
   accent-color: var(--opz-amber);
 }
 
+#stage-canvas[data-cube-mode='1'] {
+  cursor: grab;
+  touch-action: none;
+}
 
+#stage-canvas[data-cube-mode='1'][data-cube-dragging='1'] {
+  cursor: grabbing;
+}
+
+#cube-base-select {
+  max-width: 165px;
+}
 

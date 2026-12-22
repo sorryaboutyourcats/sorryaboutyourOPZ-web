@@ -44,6 +44,7 @@ export class ReverseFrameCache {
       this.capturing ||
       !this.stagingCtx ||
       videoEl.seeking ||
+      videoEl.ended ||
       videoEl.readyState < videoEl.HAVE_CURRENT_DATA ||
       videoEl.videoWidth <= 0 ||
       videoEl.videoHeight <= 0 ||
@@ -53,9 +54,9 @@ export class ReverseFrameCache {
     }
 
     const span = Math.max(0.05, end - start);
-    const minGap = Math.max(0.025, span / MAX_CACHE_FRAMES);
+    const minGap = Math.max(0.016, span / MAX_CACHE_FRAMES);
     const t = videoEl.currentTime;
-    if (!Number.isFinite(t) || t < start - 0.03 || t > end + 0.06) {
+    if (!Number.isFinite(t) || t < start - 0.002 || t > end + 0.002) {
       return;
     }
 
@@ -143,8 +144,39 @@ export class ReverseFrameCache {
     return this.frames.length >= 2;
   }
 
+  hasAnyFrame(): boolean {
+    return this.frames.length >= 1;
+  }
+
   getFrameCount(): number {
     return this.frames.length;
+  }
+
+  snapshotVideoToCanvas(videoEl: HTMLVideoElement, destCanvas: HTMLCanvasElement): boolean {
+    if (
+      videoEl.seeking ||
+      videoEl.readyState < videoEl.HAVE_CURRENT_DATA ||
+      videoEl.videoWidth <= 0 ||
+      videoEl.videoHeight <= 0
+    ) {
+      return false;
+    }
+    const scale = Math.min(1, MAX_CACHE_WIDTH / videoEl.videoWidth);
+    const targetW = Math.max(2, Math.round(videoEl.videoWidth * scale));
+    const targetH = Math.max(2, Math.round(videoEl.videoHeight * scale));
+    if (destCanvas.width !== targetW || destCanvas.height !== targetH) {
+      destCanvas.width = targetW;
+      destCanvas.height = targetH;
+    }
+    const ctx = destCanvas.getContext('2d');
+    if (!ctx) return false;
+    try {
+      ctx.drawImage(videoEl, 0, 0, targetW, targetH);
+    } catch {
+      return false;
+    }
+    this.lastDrawnIndex = -1;
+    return true;
   }
 
   drawClosestFrame(

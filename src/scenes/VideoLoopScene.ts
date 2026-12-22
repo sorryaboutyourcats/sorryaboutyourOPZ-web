@@ -4,9 +4,16 @@ import type {
   MidiNoteEvent,
   TapeSnapshot,
 } from '../midi/types';
+import type { VideoOverlayLayer } from '../fx/PostProcessPipeline';
 import { ReverseFrameCache } from '../video/ReverseFrameCache';
 import { videoMonoAudio } from '../video/VideoMonoAudio';
-import { isVideoFile, nextCopyLabel, type VideoSourcePersistenceMeta } from '../video/VideoTriggerEngine';
+import {
+  isVideoFile,
+  nextCopyLabel,
+  normalizeCubeSide,
+  type VideoCubeSide,
+  type VideoSourcePersistenceMeta,
+} from '../video/VideoTriggerEngine';
 import type { VisualizerScene } from './VisualizerScene';
 
 export type VideoLoopStyle = 'boomerang' | 'forward';
@@ -38,6 +45,7 @@ export interface VideoLoopItemConfig {
   fitMode: VideoLoopFitMode;
   muted: boolean;
   forceMono: boolean;
+  cubeSide: VideoCubeSide;
 }
 
 export interface PersistedLoopState {
@@ -81,6 +89,13 @@ interface LoopRuntime {
   reverseCache: ReverseFrameCache;
   usingReverseTex: boolean;
   precuedStart: boolean;
+  holdingEndTurnaround: boolean;
+  pendingForwardReveal: boolean;
+  forwardRevealReady: boolean;
+  forwardRevealStartedMs: number;
+  revealToken: number;
+  cubeVideoTexture: THREE.VideoTexture | null;
+  cubeReverseTexture: THREE.CanvasTexture | null;
   autoEndPending: boolean;
   probing: boolean;
   lastDir: 1 | -1;
@@ -265,6 +280,7 @@ export class VideoLoopScene implements VisualizerScene {
       fitMode: overrides?.fitMode ?? 'cover',
       muted: overrides?.muted ?? true,
       forceMono: Boolean(overrides?.forceMono),
+      cubeSide: normalizeCubeSide(overrides?.cubeSide),
     };
 
     const autoEndPending = isInitialForSource && !hasExplicitEnd && !source.metadataLoaded;
@@ -311,6 +327,13 @@ export class VideoLoopScene implements VisualizerScene {
       reverseCache: new ReverseFrameCache(),
       usingReverseTex: false,
       precuedStart: false,
+      holdingEndTurnaround: false,
+      pendingForwardReveal: false,
+      forwardRevealReady: false,
+      forwardRevealStartedMs: 0,
+      revealToken: 0,
+      cubeVideoTexture: null,
+      cubeReverseTexture: null,
       autoEndPending,
       probing: false,
       lastDir: 1,
@@ -454,6 +477,9 @@ export class VideoLoopScene implements VisualizerScene {
       rt.config.forceMono = Boolean(patch.forceMono);
       videoMonoAudio.setForceMono(rt.videoEl, rt.config.forceMono);
     }
+    if (patch.cubeSide !== undefined) {
+      rt.config.cubeSide = normalizeCubeSide(patch.cubeSide);
+    }
 
     if (
       !rt.probing &&
@@ -467,6 +493,10 @@ export class VideoLoopScene implements VisualizerScene {
       rt.reverseCache.clear();
       rt.usingReverseTex = false;
       rt.precuedStart = false;
+      rt.holdingEndTurnaround = false;
+      rt.pendingForwardReveal = false;
+      rt.forwardRevealReady = false;
+      rt.revealToken += 1;
     }
 
     this.notify();
@@ -504,6 +534,9 @@ export class VideoLoopScene implements VisualizerScene {
       if (patch.forceMono !== undefined) {
         rt.config.forceMono = Boolean(patch.forceMono);
         videoMonoAudio.setForceMono(rt.videoEl, rt.config.forceMono);
+      }
+      if (patch.cubeSide !== undefined) {
+        rt.config.cubeSide = normalizeCubeSide(patch.cubeSide);
       }
     }
     if (fitChanged) {
@@ -556,6 +589,7 @@ export class VideoLoopScene implements VisualizerScene {
           playStyle: 'boomerang',
           fitMode: 'cover',
           muted: true,
+          cubeSide: 'all',
         },
         false,
       );
@@ -595,6 +629,7 @@ export class VideoLoopScene implements VisualizerScene {
         fitMode: orig.config.fitMode,
         muted: orig.config.muted,
         forceMono: orig.config.forceMono,
+        cubeSide: orig.config.cubeSide,
       },
       false,
     );
@@ -680,12 +715,19 @@ export class VideoLoopScene implements VisualizerScene {
   }
 
   private destroyRuntime(rt: LoopRuntime): void {
+    rt.revealToken += 1;
+    rt.pendingForwardReveal = false;
+    rt.forwardRevealReady = false;
     if (this.videoMaterial.map === rt.texture || this.videoMaterial.map === rt.reverseTexture) {
       this.videoMaterial.map = null;
       this.videoMaterial.needsUpdate = true;
     }
     rt.reverseCache.dispose();
     rt.reverseTexture.dispose();
+    rt.cubeVideoTexture?.dispose();
+    rt.cubeVideoTexture = null;
+    rt.cubeReverseTexture?.dispose();
+    rt.cubeReverseTexture = null;
     videoMonoAudio.detach(rt.videoEl);
     rt.videoEl.pause();
     rt.videoEl.removeAttribute('src');
@@ -781,6 +823,7 @@ export class VideoLoopScene implements VisualizerScene {
         fitMode: item.fitMode === 'contain' || item.fitMode === 'fill' ? item.fitMode : 'cover',
         muted: item.muted !== false,
         forceMono: Boolean(item.forceMono),
+        cubeSide: normalizeCubeSide(item.cubeSide),
       };
       this.createLoopRuntime(source, config, config.endTime <= 0);
       const m = /(\d+)$/.exec(config.id);
@@ -899,6 +942,7 @@ export class VideoLoopScene implements VisualizerScene {
           fitMode: item.fitMode === 'contain' || item.fitMode === 'fill' ? item.fitMode : 'cover',
           muted: item.muted !== false,
           forceMono: Boolean(item.forceMono),
+          cubeSide: normalizeCubeSide(item.cubeSide),
         };
         if (existingRt.config.forceMono !== prevForceMono) {
           videoMonoAudio.setForceMono(existingRt.videoEl, existingRt.config.forceMono);
@@ -913,6 +957,10 @@ export class VideoLoopScene implements VisualizerScene {
           existingRt.reverseCache.clear();
           existingRt.usingReverseTex = false;
           existingRt.precuedStart = false;
+          existingRt.holdingEndTurnaround = false;
+          existingRt.pendingForwardReveal = false;
+          existingRt.forwardRevealReady = false;
+          existingRt.revealToken += 1;
           if (this.activeItemId !== item.id && !existingRt.probing) {
             this.safeSeek(existingRt.videoEl, existingRt.config.startTime);
           }
@@ -928,6 +976,7 @@ export class VideoLoopScene implements VisualizerScene {
           fitMode: item.fitMode === 'contain' || item.fitMode === 'fill' ? item.fitMode : 'cover',
           muted: item.muted !== false,
           forceMono: Boolean(item.forceMono),
+          cubeSide: normalizeCubeSide(item.cubeSide),
         };
         this.createLoopRuntime(source, config, config.endTime <= 0);
       }
@@ -1046,13 +1095,55 @@ export class VideoLoopScene implements VisualizerScene {
     }
   }
 
+  private armForwardReveal(rt: LoopRuntime, start: number, end: number): void {
+    rt.pendingForwardReveal = true;
+    rt.forwardRevealReady = false;
+    rt.forwardRevealStartedMs = performance.now();
+    const token = ++rt.revealToken;
+
+    type VideoWithRvfc = HTMLVideoElement & {
+      requestVideoFrameCallback?: (
+        cb: (now: number, meta: { mediaTime: number }) => void,
+      ) => number;
+    };
+    const rvfc = (rt.videoEl as VideoWithRvfc).requestVideoFrameCallback;
+    if (typeof rvfc !== 'function') return;
+
+    const checkFrame = (_now: number, meta: { mediaTime: number }): void => {
+      if (token !== rt.revealToken || !rt.pendingForwardReveal || this.activeItemId !== rt.config.id) {
+        return;
+      }
+      if (!rt.videoEl.seeking && meta.mediaTime >= start - 0.04 && meta.mediaTime <= end + 0.04) {
+        rt.forwardRevealReady = true;
+      } else if (performance.now() - rt.forwardRevealStartedMs < 240) {
+        rvfc.call(rt.videoEl, checkFrame);
+      }
+    };
+    rvfc.call(rt.videoEl, checkFrame);
+  }
+
   private bindActiveMaterial(rt: LoopRuntime): void {
-    if (rt.videoEl.readyState >= rt.videoEl.HAVE_CURRENT_DATA) {
+    const { start, end } = this.getEffectiveRange(rt);
+    if (rt.videoEl.readyState >= rt.videoEl.HAVE_CURRENT_DATA && !rt.videoEl.seeking) {
       rt.usingReverseTex = false;
+      rt.pendingForwardReveal = false;
+      rt.forwardRevealReady = false;
       this.videoMaterial.map = rt.texture;
       this.videoMaterial.needsUpdate = true;
       rt.texture.needsUpdate = true;
       this.quadMesh.material = this.videoMaterial;
+      this.updateQuadFit();
+    } else if (rt.reverseCache.hasAnyFrame()) {
+      rt.reverseCache.drawClosestFrame(start, rt.reverseCanvas, true);
+      rt.reverseTexture.needsUpdate = true;
+      rt.usingReverseTex = true;
+      this.videoMaterial.map = rt.reverseTexture;
+      this.videoMaterial.needsUpdate = true;
+      this.quadMesh.material = this.videoMaterial;
+      this.updateQuadFit();
+      this.armForwardReveal(rt, start, end);
+    } else if (this.quadMesh.material === this.videoMaterial && this.videoMaterial.map !== null) {
+      // Keep the last valid video frame visible while incoming finishes seeking to avoid standby flash.
       this.updateQuadFit();
     } else {
       this.quadMesh.material = this.standbyMaterial;
@@ -1079,6 +1170,10 @@ export class VideoLoopScene implements VisualizerScene {
         outgoing.videoEl.pause();
         outgoing.usingReverseTex = false;
         outgoing.precuedStart = false;
+        outgoing.holdingEndTurnaround = false;
+        outgoing.pendingForwardReveal = false;
+        outgoing.forwardRevealReady = false;
+        outgoing.revealToken += 1;
         if (!outgoing.probing) {
           this.safeSeek(outgoing.videoEl, this.getEffectiveRange(outgoing).start);
         }
@@ -1097,6 +1192,10 @@ export class VideoLoopScene implements VisualizerScene {
         incoming.lastSeekMs = 0;
         incoming.usingReverseTex = false;
         incoming.precuedStart = false;
+        incoming.holdingEndTurnaround = false;
+        incoming.pendingForwardReveal = false;
+        incoming.forwardRevealReady = false;
+        incoming.revealToken += 1;
         if (!incoming.probing) {
           this.safeSeek(incoming.videoEl, this.getEffectiveRange(incoming).start);
         }
@@ -1238,7 +1337,107 @@ export class VideoLoopScene implements VisualizerScene {
     this.tapeSpeed = tape.speed;
   }
 
+  hasExplicitCubeSideItems(): boolean {
+    for (const rt of this.runtimes.values()) {
+      if (rt.config.cubeSide !== 'all') return true;
+    }
+    return false;
+  }
+
+  getActiveCubeSide(): VideoCubeSide | null {
+    if (!this.activeItemId) return null;
+    const rt = this.runtimes.get(this.activeItemId);
+    return rt ? rt.config.cubeSide : null;
+  }
+
+  updateForCube(dt: number, elapsed: number): void {
+    this.stepUpdate(dt, elapsed, true);
+  }
+
+  getCubeFaceLayers(includeAllSides: boolean): VideoOverlayLayer[] {
+    if (!this.activeItemId) return [];
+    const rt = this.runtimes.get(this.activeItemId);
+    if (!rt) return [];
+    if (!includeAllSides && rt.config.cubeSide === 'all') return [];
+
+    const fitIndex = (mode: VideoLoopFitMode): number => {
+      switch (mode) {
+        case 'contain': return 1;
+        case 'fill': return 2;
+        default: return 0;
+      }
+    };
+
+    if (rt.usingReverseTex && rt.reverseCanvas.width > 2 && rt.reverseCanvas.height > 2) {
+      if (!rt.cubeReverseTexture) {
+        rt.cubeReverseTexture = new THREE.CanvasTexture(rt.reverseCanvas);
+        rt.cubeReverseTexture.colorSpace = THREE.NoColorSpace;
+        rt.cubeReverseTexture.minFilter = THREE.LinearFilter;
+        rt.cubeReverseTexture.magFilter = THREE.LinearFilter;
+        rt.cubeReverseTexture.generateMipmaps = false;
+      }
+      rt.cubeReverseTexture.needsUpdate = true;
+      return [
+        {
+          texture: rt.cubeReverseTexture,
+          mediaWidth: rt.reverseCanvas.width,
+          mediaHeight: rt.reverseCanvas.height,
+          opacity: 1,
+          blendMode: 0,
+          fitMode: fitIndex(rt.config.fitMode),
+          cubeSide: rt.config.cubeSide,
+        },
+      ];
+    }
+
+    if (
+      rt.videoEl.readyState >= rt.videoEl.HAVE_CURRENT_DATA &&
+      rt.videoEl.videoWidth > 0 &&
+      rt.videoEl.videoHeight > 0
+    ) {
+      if (!rt.cubeVideoTexture) {
+        rt.cubeVideoTexture = new THREE.VideoTexture(rt.videoEl);
+        rt.cubeVideoTexture.colorSpace = THREE.NoColorSpace;
+        rt.cubeVideoTexture.minFilter = THREE.LinearFilter;
+        rt.cubeVideoTexture.magFilter = THREE.LinearFilter;
+        rt.cubeVideoTexture.generateMipmaps = false;
+      }
+      rt.cubeVideoTexture.needsUpdate = true;
+      return [
+        {
+          texture: rt.cubeVideoTexture,
+          mediaWidth: rt.videoEl.videoWidth,
+          mediaHeight: rt.videoEl.videoHeight,
+          opacity: 1,
+          blendMode: 0,
+          fitMode: fitIndex(rt.config.fitMode),
+          cubeSide: rt.config.cubeSide,
+        },
+      ];
+    }
+
+    if (rt.cubeVideoTexture && rt.videoEl.videoWidth > 0 && rt.videoEl.videoHeight > 0) {
+      return [
+        {
+          texture: rt.cubeVideoTexture,
+          mediaWidth: rt.videoEl.videoWidth,
+          mediaHeight: rt.videoEl.videoHeight,
+          opacity: 1,
+          blendMode: 0,
+          fitMode: fitIndex(rt.config.fitMode),
+          cubeSide: rt.config.cubeSide,
+        },
+      ];
+    }
+
+    return [];
+  }
+
   update(dt: number, elapsed: number): void {
+    this.stepUpdate(dt, elapsed, false);
+  }
+
+  private stepUpdate(dt: number, elapsed: number, allowWhenInactive: boolean): void {
     this.beatPulse = Math.max(0, this.beatPulse - dt * 3.5);
     this.standbyMaterial.uniforms.uTime.value = elapsed;
     this.standbyMaterial.uniforms.uPulse.value = this.beatPulse;
@@ -1275,7 +1474,7 @@ export class VideoLoopScene implements VisualizerScene {
       this.notify();
     }
 
-    if (!this.sceneActive) return;
+    if (!this.sceneActive && !allowWhenInactive) return;
 
     const rt = this.runtimes.get(pos.id);
     if (!rt) return;
@@ -1286,7 +1485,11 @@ export class VideoLoopScene implements VisualizerScene {
     const el = rt.videoEl;
     if (rt.probing) return;
 
-    if (this.quadMesh.material !== this.videoMaterial && el.readyState >= el.HAVE_CURRENT_DATA) {
+    if (
+      this.sceneActive &&
+      this.quadMesh.material !== this.videoMaterial &&
+      el.readyState >= el.HAVE_CURRENT_DATA
+    ) {
       this.bindActiveMaterial(rt);
     }
 
@@ -1314,38 +1517,130 @@ export class VideoLoopScene implements VisualizerScene {
     const beatSec = 60 / Math.max(40, bpm);
     const effectiveRate = clamp((span / (sweepBeats * beatSec)) * Math.abs(this.tapeSpeed), 0.12, 6.0);
 
+    const bindTex = (tex: THREE.Texture, isReverse: boolean): void => {
+      rt.usingReverseTex = isReverse;
+      if (this.sceneActive) {
+        if (this.videoMaterial.map !== tex) {
+          this.videoMaterial.map = tex;
+          this.videoMaterial.needsUpdate = true;
+        }
+        if (this.quadMesh.material !== this.videoMaterial) {
+          this.quadMesh.material = this.videoMaterial;
+          this.updateQuadFit();
+        }
+      }
+    };
+
     if (effectiveDir === 1) {
+      if (!dirFlipped && rt.holdingEndTurnaround) {
+        bindTex(rt.reverseTexture, true);
+        return;
+      }
+      if (dirFlipped) {
+        rt.holdingEndTurnaround = false;
+      }
       const wasPrecued = rt.precuedStart;
       rt.precuedStart = false;
-      if (rt.usingReverseTex || this.videoMaterial.map !== rt.texture) {
-        this.videoMaterial.map = rt.texture;
-        this.videoMaterial.needsUpdate = true;
+
+      if (dirFlipped && rt.usingReverseTex && rt.reverseCache.hasAnyFrame()) {
+        this.armForwardReveal(rt, start, end);
+      }
+
+      if (rt.pendingForwardReveal) {
+        const redrew = rt.reverseCache.drawClosestFrame(targetTime, rt.reverseCanvas);
+        if (redrew) rt.reverseTexture.needsUpdate = true;
+        bindTex(rt.reverseTexture, true);
+
+        const waitedMs = now - rt.forwardRevealStartedMs;
+        const readyFallback =
+          waitedMs >= 45 &&
+          !el.seeking &&
+          el.readyState >= el.HAVE_FUTURE_DATA &&
+          Math.abs(el.currentTime - targetTime) < 0.25;
+        const safetyTimeout =
+          waitedMs >= 240 && !el.seeking && el.readyState >= el.HAVE_CURRENT_DATA;
+        if (rt.forwardRevealReady || readyFallback || safetyTimeout) {
+          rt.pendingForwardReveal = false;
+          rt.forwardRevealReady = false;
+          rt.texture.needsUpdate = true;
+          bindTex(rt.texture, false);
+        }
+      } else if (rt.usingReverseTex || (this.sceneActive && this.videoMaterial.map !== rt.texture)) {
         rt.texture.needsUpdate = true;
-        rt.usingReverseTex = false;
+        bindTex(rt.texture, false);
       }
+
       el.muted = rt.config.muted;
-      if (Math.abs(el.playbackRate - effectiveRate) > 0.025) {
-        el.playbackRate = effectiveRate;
+      if (rt.pendingForwardReveal) {
+        if (Math.abs(el.playbackRate - effectiveRate) > 0.025) {
+          el.playbackRate = effectiveRate;
+        }
+        if (!el.seeking && (!wasPrecued || Math.abs(el.currentTime - start) > 0.18)) {
+          this.safeSeek(el, start);
+          rt.lastSeekMs = now;
+        }
+      } else {
+        const drift = targetTime - el.currentTime;
+        if (Math.abs(drift) < 0.35) {
+          const nudgedRate = clamp(
+            effectiveRate * (1 + clamp(drift * 1.25, -0.35, 0.35)),
+            0.12,
+            6.0,
+          );
+          if (Math.abs(el.playbackRate - nudgedRate) > 0.02) {
+            el.playbackRate = nudgedRate;
+          }
+        } else if (!el.seeking && now - rt.lastSeekMs > 250) {
+          this.safeSeek(el, targetTime);
+          rt.lastSeekMs = now;
+          if (Math.abs(el.playbackRate - effectiveRate) > 0.025) {
+            el.playbackRate = effectiveRate;
+          }
+        }
       }
-      if ((dirFlipped && !wasPrecued) || Math.abs(el.currentTime - targetTime) > 0.14) {
-        this.safeSeek(el, targetTime);
-        rt.lastSeekMs = now;
-      }
+
       if (el.paused && !el.seeking) {
         if (!rt.config.muted && rt.config.forceMono) {
           videoMonoAudio.resume();
         }
         void el.play().catch(() => {});
       }
-      if (isBoomerang) {
+
+      if (!rt.pendingForwardReveal && isBoomerang) {
         rt.reverseCache.invalidateIfRangeChanged(start, end);
         rt.reverseCache.captureIfNeeded(el, start, end);
+
+        // Guard against end overshoot into black separator gaps by handing off to reverse canvas slightly early.
+        const leadMargin = Math.min(span * 0.12, Math.max(0.03, effectiveRate * 0.03));
+        if (!el.seeking && (el.currentTime >= end - leadMargin || el.ended)) {
+          const turnTime = Math.min(end, Math.max(start, el.currentTime));
+          if (!el.ended && el.currentTime <= end + 0.005) {
+            rt.reverseCache.captureIfNeeded(el, start, end);
+          }
+          const drew = rt.reverseCache.hasAnyFrame()
+            ? rt.reverseCache.drawClosestFrame(turnTime, rt.reverseCanvas, true)
+            : rt.reverseCache.snapshotVideoToCanvas(el, rt.reverseCanvas);
+          if (drew) {
+            rt.reverseTexture.needsUpdate = true;
+            bindTex(rt.reverseTexture, true);
+            rt.holdingEndTurnaround = true;
+            el.pause();
+            el.muted = true;
+            this.safeSeek(el, start);
+            rt.precuedStart = true;
+          }
+        }
       }
     } else {
       if (!el.paused) el.pause();
       el.muted = true;
-      if (rt.reverseCache.hasFrames()) {
-        if (dirFlipped) {
+      rt.holdingEndTurnaround = false;
+      rt.pendingForwardReveal = false;
+      rt.forwardRevealReady = false;
+      rt.revealToken += 1;
+
+      if (rt.reverseCache.hasAnyFrame()) {
+        if (dirFlipped && !el.ended && el.currentTime <= end + 0.005) {
           rt.reverseCache.captureIfNeeded(el, start, end);
         }
         const redrew = rt.reverseCache.drawClosestFrame(
@@ -1356,20 +1651,20 @@ export class VideoLoopScene implements VisualizerScene {
         if (redrew || !rt.usingReverseTex) {
           rt.reverseTexture.needsUpdate = true;
         }
-        if (!rt.usingReverseTex) {
-          this.videoMaterial.map = rt.reverseTexture;
-          this.videoMaterial.needsUpdate = true;
-          rt.usingReverseTex = true;
-        }
+        bindTex(rt.reverseTexture, true);
         if (!rt.precuedStart) {
           this.safeSeek(el, start);
           rt.precuedStart = true;
         }
       } else {
-        if (rt.usingReverseTex || this.videoMaterial.map !== rt.texture) {
-          this.videoMaterial.map = rt.texture;
-          this.videoMaterial.needsUpdate = true;
-          rt.usingReverseTex = false;
+        const snapOk = dirFlipped
+          ? rt.reverseCache.snapshotVideoToCanvas(el, rt.reverseCanvas)
+          : false;
+        if (snapOk) {
+          rt.reverseTexture.needsUpdate = true;
+          bindTex(rt.reverseTexture, true);
+        } else {
+          bindTex(rt.texture, false);
         }
         if (!el.seeking && (dirFlipped || now - rt.lastSeekMs >= 45)) {
           this.safeSeek(el, targetTime);

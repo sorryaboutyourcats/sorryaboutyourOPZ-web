@@ -13,6 +13,7 @@ import {
 import { TapeState } from './midi/TapeState';
 import { BardoCrossingScene } from './scenes/BardoCrossingScene';
 import { CatnipBrigadeScene } from './scenes/CatnipBrigadeScene';
+import { CubeScene } from './scenes/CubeScene';
 import { KiraPolygraphScene } from './scenes/KiraPolygraphScene';
 import { MarioScene } from './scenes/MarioScene';
 import { Stage3DScene } from './scenes/Stage3DScene';
@@ -24,6 +25,7 @@ import { HudController, type ModeMeta } from './ui/HudController';
 import { VideoTriggersPanel } from './ui/VideoTriggersPanel';
 import { VideoTriggerEngine } from './video/VideoTriggerEngine';
 import { XrStageRig } from './xr/XrStageRig';
+import type { VideoOverlayLayer } from './fx/PostProcessPipeline';
 
 const TRACK_KEY_MAP = new Map<string, number>([
   ...OPZ_TRACK_MAP.map((t): [string, number] => [t.keyHint.toLowerCase(), t.channel]),
@@ -75,6 +77,8 @@ function bootstrap(): void {
   const tombolaVaultScene = new TombolaVaultScene();
   const bardoCrossingScene = new BardoCrossingScene();
   const videoLoopScene = new VideoLoopScene();
+  const cubeScene = new CubeScene();
+  cubeScene.attachCanvas(canvas);
 
   const scenes: Record<VisualizerModeId, VisualizerScene> = {
     mario: marioScene,
@@ -85,6 +89,7 @@ function bootstrap(): void {
     tombolavault: tombolaVaultScene,
     bardocrossing: bardoCrossingScene,
     videoloops: videoLoopScene,
+    cube: cubeScene,
   };
 
   const modes: ModeMeta[] = [
@@ -144,10 +149,19 @@ function bootstrap(): void {
       title: videoLoopScene.name,
       description: videoLoopScene.description,
     },
+    {
+      id: 'cube',
+      key: '9',
+      label: 'Cube',
+      title: cubeScene.name,
+      description: cubeScene.description,
+    },
   ];
   const modeByKey = new Map<string, VisualizerModeId>(modes.map((m) => [m.key, m.id]));
 
   let activeScene: VisualizerScene = marioScene;
+  let cubeBaseModeId: VisualizerModeId = 'mario';
+  let lastNonLoopBaseModeId: VisualizerModeId = 'mario';
   let renderWidth = 1280;
   let renderHeight = 720;
 
@@ -173,6 +187,9 @@ function bootstrap(): void {
       onStopVideos: () => videoEngine.stopAll(),
       onOpenLoopsPanel: () => videoPanel.openTab('loops'),
       onRestartLoops: () => videoLoopScene.restartFromStart(),
+      onCubeBaseChange: (baseId) => setCubeBaseMode(baseId),
+      onCubeStopSpin: () => cubeScene.stopSpin(),
+      onCubeResetSpin: () => cubeScene.resetSpin(),
       onBpmChange: (bpm) => {
         kiraPolygraphScene.setFallbackBpm(bpm);
         catnipBrigadeScene.setFallbackBpm(bpm);
@@ -253,19 +270,86 @@ function bootstrap(): void {
     pipeline.resize(renderWidth, renderHeight);
     activeScene.setQualityScale?.(scale);
     activeScene.onResize(w, h);
+    if (activeScene.id === 'cube') {
+      scenes[cubeBaseModeId].onResize(cubeScene.baseTarget.width, cubeScene.baseTarget.height);
+      if (cubeBaseModeId === 'videoloops' && lastNonLoopBaseModeId !== 'videoloops') {
+        scenes[lastNonLoopBaseModeId].onResize(
+          cubeScene.baseTarget.width,
+          cubeScene.baseTarget.height,
+        );
+      }
+    }
+  }
+
+  function setCubeBaseMode(nextBase: VisualizerModeId): void {
+    if (nextBase === 'cube') return;
+    if (nextBase !== 'videoloops') {
+      lastNonLoopBaseModeId = nextBase;
+    }
+    if (activeScene.id === 'cube' && cubeBaseModeId !== nextBase) {
+      scenes[cubeBaseModeId].onExit?.();
+      cubeBaseModeId = nextBase;
+      const bgScene = scenes[cubeBaseModeId];
+      bgScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
+      bgScene.onResize(cubeScene.baseTarget.width, cubeScene.baseTarget.height);
+      bgScene.onEnter?.();
+      bgScene.onMuteChange?.(fxState.getMuteSnapshot());
+    } else {
+      cubeBaseModeId = nextBase;
+    }
+    hud.setCubeBaseMode(cubeBaseModeId);
   }
 
   function switchMode(modeId: VisualizerModeId): void {
     if (activeScene.id === modeId) return;
-    activeScene.setXrMode?.('none');
-    activeScene.onExit?.();
-    activeScene = scenes[modeId];
+    const prevId = activeScene.id;
     const { w, h } = getStageCssSize();
-    activeScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
-    activeScene.onResize(w, h);
-    activeScene.onEnter?.();
-    activeScene.onMuteChange?.(fxState.getMuteSnapshot());
-    syncSceneXrMode();
+
+    if (modeId === 'cube') {
+      if (prevId !== 'cube') {
+        cubeBaseModeId = prevId;
+        if (prevId !== 'videoloops') {
+          lastNonLoopBaseModeId = prevId;
+        }
+      }
+      activeScene = cubeScene;
+      activeScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
+      cubeScene.onResize(w, h);
+      scenes[cubeBaseModeId].onResize(cubeScene.baseTarget.width, cubeScene.baseTarget.height);
+      if (cubeBaseModeId === 'videoloops' && lastNonLoopBaseModeId !== 'videoloops') {
+        scenes[lastNonLoopBaseModeId].onResize(
+          cubeScene.baseTarget.width,
+          cubeScene.baseTarget.height,
+        );
+      }
+      cubeScene.onEnter?.();
+      activeScene.onMuteChange?.(fxState.getMuteSnapshot());
+      hud.setCubeBaseMode(cubeBaseModeId);
+      syncSceneXrMode();
+    } else if (prevId === 'cube') {
+      cubeScene.setXrMode?.('none');
+      cubeScene.onExit?.();
+      if (modeId !== cubeBaseModeId) {
+        scenes[cubeBaseModeId].onExit?.();
+      }
+      activeScene = scenes[modeId];
+      activeScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
+      activeScene.onResize(w, h);
+      activeScene.onEnter?.();
+      activeScene.onMuteChange?.(fxState.getMuteSnapshot());
+      syncSceneXrMode();
+    } else {
+      activeScene.setXrMode?.('none');
+      activeScene.onExit?.();
+      activeScene = scenes[modeId];
+      activeScene.setQualityScale?.(QUALITY_SCALES[qualityIndex]);
+      activeScene.onResize(w, h);
+      activeScene.onEnter?.();
+      activeScene.onMuteChange?.(fxState.getMuteSnapshot());
+      syncSceneXrMode();
+    }
+
+    canvas.dataset.cubeMode = modeId === 'cube' ? '1' : '0';
     hud.setActiveMode(modeId, true);
     perfFrames = 0;
     perfAccumMs = 0;
@@ -327,6 +411,7 @@ function bootstrap(): void {
     perfCooldownUntil = performance.now() + 1000;
   });
   handleResize();
+  canvas.dataset.cubeMode = '0';
   activeScene.onEnter?.();
   hud.setActiveMode('mario', false);
 
@@ -352,6 +437,12 @@ function bootstrap(): void {
     }
     if (ev.type === 'noteon' && fxState.isChannelMuted(ev.channel)) return;
     activeScene.onNote(ev);
+    if (activeScene.id === 'cube') {
+      scenes[cubeBaseModeId].onNote(ev);
+      if (cubeBaseModeId === 'videoloops' && lastNonLoopBaseModeId !== 'videoloops') {
+        scenes[lastNonLoopBaseModeId].onNote(ev);
+      }
+    }
     xrRig.onNote(ev);
     videoEngine.onNote(ev);
   });
@@ -365,6 +456,12 @@ function bootstrap(): void {
   });
   midiBus.onCC((ev) => {
     activeScene.onCC?.(ev);
+    if (activeScene.id === 'cube') {
+      scenes[cubeBaseModeId].onCC?.(ev);
+      if (cubeBaseModeId === 'videoloops' && lastNonLoopBaseModeId !== 'videoloops') {
+        scenes[lastNonLoopBaseModeId].onCC?.(ev);
+      }
+    }
   });
   midiBus.onClock((ev) => {
     for (const scene of Object.values(scenes)) {
@@ -535,16 +632,66 @@ function bootstrap(): void {
     fxState.update(rawDt);
     const { sceneDt, tapeElapsed, snapshot } = tapeState.update(rawDt);
 
-    activeScene.onTape?.(snapshot);
-    activeScene.update(sceneDt, tapeElapsed);
     videoEngine.onTape(snapshot);
     videoEngine.update(rawDt);
 
+    const isCubeMode = activeScene.id === 'cube';
+    if (isCubeMode) {
+      let bgScene: VisualizerScene = scenes[cubeBaseModeId];
+      let loopFaceLayers: VideoOverlayLayer[] = [];
+
+      if (cubeBaseModeId === 'videoloops') {
+        videoLoopScene.onTape(snapshot);
+        videoLoopScene.updateForCube(rawDt, tapeElapsed);
+        const activeLoopSide = videoLoopScene.getActiveCubeSide();
+        if (activeLoopSide && activeLoopSide !== 'all' && lastNonLoopBaseModeId !== 'videoloops') {
+          bgScene = scenes[lastNonLoopBaseModeId];
+          bgScene.onTape?.(snapshot);
+          bgScene.update(sceneDt, tapeElapsed);
+          loopFaceLayers = videoLoopScene.getCubeFaceLayers(false);
+        } else {
+          bgScene = videoLoopScene;
+        }
+      } else {
+        bgScene.onTape?.(snapshot);
+        bgScene.update(sceneDt, tapeElapsed);
+        if (videoLoopScene.hasExplicitCubeSideItems()) {
+          videoLoopScene.onTape(snapshot);
+          videoLoopScene.updateForCube(rawDt, tapeElapsed);
+          loopFaceLayers = videoLoopScene.getCubeFaceLayers(false);
+        }
+      }
+
+      const prevTarget = renderer.getRenderTarget();
+      const prevXr = renderer.xr.enabled;
+      renderer.xr.enabled = false;
+      renderer.setRenderTarget(cubeScene.baseTarget);
+      renderer.setClearColor(0x000000, 1);
+      renderer.clear();
+      renderer.render(bgScene.scene, bgScene.camera);
+      renderer.setRenderTarget(prevTarget);
+      renderer.xr.enabled = prevXr;
+
+      cubeScene.setBaseTexture(
+        cubeScene.baseTarget.texture,
+        cubeScene.baseTarget.width / Math.max(1, cubeScene.baseTarget.height),
+      );
+      videoEngine.setWebGlCompositeMode(true);
+      const cubeLayers = [...loopFaceLayers, ...videoEngine.getWebGlOverlayLayers()];
+      cubeScene.setFaceLayers(cubeLayers);
+      cubeScene.onTape(snapshot);
+      cubeScene.update(rawDt, tapeElapsed);
+    } else {
+      activeScene.onTape?.(snapshot);
+      activeScene.update(sceneDt, tapeElapsed);
+    }
+
     const fxOrTapeActive = fxState.hasAnyEnabled() || snapshot.alteration > 0.015;
     const useWebGlVideoComposite =
-      renderer.xr.isPresenting || (fxOrTapeActive && videoEngine.hasActiveLayers());
+      isCubeMode || renderer.xr.isPresenting || (fxOrTapeActive && videoEngine.hasActiveLayers());
     videoEngine.setWebGlCompositeMode(useWebGlVideoComposite);
-    const overlayLayers = useWebGlVideoComposite ? videoEngine.getWebGlOverlayLayers() : undefined;
+    const overlayLayers =
+      !isCubeMode && useWebGlVideoComposite ? videoEngine.getWebGlOverlayLayers() : undefined;
 
     if (renderer.xr.isPresenting) {
       const xrRenderTarget = renderer.getRenderTarget();

@@ -15,7 +15,8 @@ export type VisualizerModeId =
   | 'catnipbrigade'
   | 'tombolavault'
   | 'bardocrossing'
-  | 'videoloops';
+  | 'videoloops'
+  | 'cube';
 
 export type XrSessionMode = 'none' | 'vr' | 'ar';
 

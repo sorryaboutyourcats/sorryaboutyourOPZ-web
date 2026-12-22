@@ -37,6 +37,9 @@ export interface HudCallbacks {
   onStopVideos?: () => void;
   onOpenLoopsPanel?: () => void;
   onRestartLoops?: () => void;
+  onCubeBaseChange?: (modeId: VisualizerModeId) => void;
+  onCubeStopSpin?: () => void;
+  onCubeResetSpin?: () => void;
   onBpmChange?: (bpm: number) => void;
 }
 
@@ -79,6 +82,8 @@ export class HudController {
   private webcamStartBtn!: HTMLButtonElement;
   private webcamMirrorBtn!: HTMLButtonElement;
   private loopControlsEl!: HTMLElement;
+  private cubeControlsEl!: HTMLElement;
+  private cubeBaseSelectEl!: HTMLSelectElement;
   private tapeBarEl!: HTMLElement;
   private tapeBadgeEl!: HTMLElement;
   private tapeEventEl!: HTMLElement;
@@ -274,6 +279,45 @@ export class HudController {
     this.loopControlsEl.appendChild(editLoopsBtn);
     this.loopControlsEl.appendChild(restartLoopsBtn);
     leftGroup.appendChild(this.loopControlsEl);
+
+    // Cube #9 contextual controls
+    this.cubeControlsEl = document.createElement('div');
+    this.cubeControlsEl.className = 'toolbar-group hidden';
+
+    this.cubeBaseSelectEl = document.createElement('select');
+    this.cubeBaseSelectEl.className = 'deck-select';
+    this.cubeBaseSelectEl.id = 'cube-base-select';
+    this.cubeBaseSelectEl.setAttribute('aria-label', 'Cube Background Visualizer');
+    this.cubeBaseSelectEl.title = 'Visualizer shown on unassigned Cube #9 sides';
+    for (const m of this.modes) {
+      if (m.id === 'cube') continue;
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = `BG: ${m.key} ${m.label}`;
+      this.cubeBaseSelectEl.appendChild(opt);
+    }
+    this.cubeBaseSelectEl.addEventListener('change', () => {
+      this.callbacks.onCubeBaseChange?.(this.cubeBaseSelectEl.value as VisualizerModeId);
+    });
+
+    const stopSpinBtn = document.createElement('button');
+    stopSpinBtn.type = 'button';
+    stopSpinBtn.className = 'deck-btn';
+    stopSpinBtn.id = 'cube-stop-spin-btn';
+    stopSpinBtn.textContent = 'Stop Spin';
+    stopSpinBtn.title = 'Stop cube rotation (or drag & hold still)';
+    stopSpinBtn.addEventListener('click', () => this.callbacks.onCubeStopSpin?.());
+
+    const resetSpinBtn = document.createElement('button');
+    resetSpinBtn.type = 'button';
+    resetSpinBtn.className = 'deck-btn';
+    resetSpinBtn.id = 'cube-reset-spin-btn';
+    resetSpinBtn.textContent = 'Reset Cube';
+    resetSpinBtn.title = 'Reset cube angle & gentle default spin';
+    resetSpinBtn.addEventListener('click', () => this.callbacks.onCubeResetSpin?.());
+
+    this.cubeControlsEl.append(this.cubeBaseSelectEl, stopSpinBtn, resetSpinBtn);
+    leftGroup.appendChild(this.cubeControlsEl);
 
     const rightGroup = document.createElement('div');
     rightGroup.className = 'toolbar-group';
@@ -885,6 +929,7 @@ export class HudController {
     }
     this.webcamControlsEl.classList.toggle('hidden', modeId !== 'webcam');
     this.loopControlsEl.classList.toggle('hidden', modeId !== 'videoloops');
+    this.cubeControlsEl.classList.toggle('hidden', modeId !== 'cube');
 
     const meta = this.modes.find((m) => m.id === modeId);
     if (meta) {
@@ -897,6 +942,12 @@ export class HudController {
           this.modeToastEl.classList.remove('visible');
         }, 1600);
       }
+    }
+  }
+
+  setCubeBaseMode(modeId: VisualizerModeId): void {
+    if (modeId !== 'cube') {
+      this.cubeBaseSelectEl.value = modeId;
     }
   }
 

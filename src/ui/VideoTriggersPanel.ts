@@ -18,6 +18,7 @@ import { detectClipsByBlackGaps } from '../video/VideoBlackGapSplitter';
 import {
   formatMidiNote,
   type VideoBlendMode,
+  type VideoCubeSide,
   type VideoEngineSnapshot,
   type VideoFitMode,
   type VideoPlayMode,
@@ -25,6 +26,16 @@ import {
   type VideoTriggerEngine,
   type VideoUndoSnapshot,
 } from '../video/VideoTriggerEngine';
+
+const CUBE_SIDE_OPTIONS_HTML = `
+  <option value="all">All Sides</option>
+  <option value="front">Front</option>
+  <option value="back">Back</option>
+  <option value="left">Left</option>
+  <option value="right">Right</option>
+  <option value="top">Top</option>
+  <option value="bottom">Bottom</option>
+`;
 
 type DrawerTab = 'triggers' | 'loops';
 
@@ -71,6 +82,8 @@ interface SliceDomRefs {
   blendSelect: HTMLSelectElement;
   fitField: HTMLElement;
   fitSelect: HTMLSelectElement;
+  cubeSideField: HTMLElement;
+  cubeSideSelect: HTMLSelectElement;
 }
 
 interface LoopDomRefs {
@@ -92,6 +105,8 @@ interface LoopDomRefs {
   holdSelect: HTMLSelectElement;
   fitField: HTMLElement;
   fitSelect: HTMLSelectElement;
+  cubeSideField: HTMLElement;
+  cubeSideSelect: HTMLSelectElement;
   muteBtn: HTMLButtonElement;
   monoBtn: HTMLButtonElement;
 }
@@ -1822,6 +1837,7 @@ export class VideoTriggersPanel {
 
       if (activeEl !== refs.blendSelect) refs.blendSelect.value = slice.blendMode;
       if (activeEl !== refs.fitSelect) refs.fitSelect.value = slice.fitMode;
+      if (activeEl !== refs.cubeSideSelect) refs.cubeSideSelect.value = slice.cubeSide;
 
       refs.chField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('channel'));
       refs.modeField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('playMode'));
@@ -1833,6 +1849,7 @@ export class VideoTriggersPanel {
       refs.monoBtn.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('forceMono'));
       refs.blendField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('blendMode'));
       refs.fitField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('fitMode'));
+      refs.cubeSideField.classList.toggle('all-clips-mode', this.triggerAllModeKeys.has('cubeSide'));
     }
 
     for (const source of snap.sources) {
@@ -2224,7 +2241,7 @@ export class VideoTriggersPanel {
     mixRow.append(volField, opacityField, audioBtns);
 
     const styleRow = document.createElement('div');
-    styleRow.className = 'video-row';
+    styleRow.className = 'video-row tri';
 
     const blendField = document.createElement('label');
     blendField.className = 'video-field';
@@ -2274,7 +2291,26 @@ export class VideoTriggersPanel {
     });
     this.bindAllClipsToggle(fitField, 'triggers', 'fitMode', 'Fit');
     fitField.appendChild(fitSelect);
-    styleRow.append(blendField, fitField);
+
+    const cubeSideField = document.createElement('label');
+    cubeSideField.className = 'video-field';
+    cubeSideField.title = 'Cube #9 face assignment · Right-click for All Clips mode';
+    cubeSideField.innerHTML = `<span class="video-field-label">Cube Side</span>`;
+    const cubeSideSelect = document.createElement('select');
+    cubeSideSelect.className = 'video-select';
+    cubeSideSelect.innerHTML = CUBE_SIDE_OPTIONS_HTML;
+    cubeSideSelect.addEventListener('change', () => {
+      const cubeSide = cubeSideSelect.value as VideoCubeSide;
+      this.pushTriggerUndo();
+      if (this.triggerAllModeKeys.has('cubeSide')) {
+        this.engine.updateAllSlices({ cubeSide });
+      } else {
+        this.engine.updateSlice(slice.id, { cubeSide });
+      }
+    });
+    this.bindAllClipsToggle(cubeSideField, 'triggers', 'cubeSide', 'Cube Side');
+    cubeSideField.appendChild(cubeSideSelect);
+    styleRow.append(blendField, fitField, cubeSideField);
 
     body.append(midiRow, trimRow, playRow, mixRow, styleRow);
     card.append(top, body);
@@ -2310,6 +2346,8 @@ export class VideoTriggersPanel {
       blendSelect,
       fitField,
       fitSelect,
+      cubeSideField,
+      cubeSideSelect,
     };
   }
 
@@ -2547,6 +2585,7 @@ export class VideoTriggersPanel {
       if (activeEl !== refs.sweepSelect) refs.sweepSelect.value = String(item.sweepBeats);
       if (activeEl !== refs.holdSelect) refs.holdSelect.value = String(item.holdBeats);
       if (activeEl !== refs.fitSelect) refs.fitSelect.value = item.fitMode;
+      if (activeEl !== refs.cubeSideSelect) refs.cubeSideSelect.value = item.cubeSide;
 
       refs.muteBtn.textContent = item.muted ? '🔇 Mute' : '🔊 On';
       refs.muteBtn.classList.toggle('active', !item.muted);
@@ -2557,6 +2596,7 @@ export class VideoTriggersPanel {
       refs.sweepField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('sweepBeats'));
       refs.holdField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('holdBeats'));
       refs.fitField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('fitMode'));
+      refs.cubeSideField.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('cubeSide'));
       refs.muteBtn.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('muted'));
       refs.monoBtn.classList.toggle('all-clips-mode', this.loopAllModeKeys.has('forceMono'));
     }
@@ -2807,7 +2847,7 @@ export class VideoTriggersPanel {
     timingRow.append(styleField, sweepField, holdField);
 
     const fitRow = document.createElement('div');
-    fitRow.className = 'video-row';
+    fitRow.className = 'video-row three-col';
 
     const fitField = document.createElement('label');
     fitField.className = 'video-field';
@@ -2831,6 +2871,25 @@ export class VideoTriggersPanel {
     });
     this.bindAllClipsToggle(fitField, 'loops', 'fitMode', 'Fit');
     fitField.appendChild(fitSelect);
+
+    const cubeSideField = document.createElement('label');
+    cubeSideField.className = 'video-field';
+    cubeSideField.title = 'Cube #9 face assignment · Right-click for All Clips mode';
+    cubeSideField.innerHTML = `<span class="video-field-label">Cube Side</span>`;
+    const cubeSideSelect = document.createElement('select');
+    cubeSideSelect.className = 'video-select';
+    cubeSideSelect.innerHTML = CUBE_SIDE_OPTIONS_HTML;
+    cubeSideSelect.addEventListener('change', () => {
+      const cubeSide = cubeSideSelect.value as VideoCubeSide;
+      this.pushLoopUndo();
+      if (this.loopAllModeKeys.has('cubeSide')) {
+        this.loopScene.updateAllLoops({ cubeSide });
+      } else {
+        this.loopScene.updateLoop(item.id, { cubeSide });
+      }
+    });
+    this.bindAllClipsToggle(cubeSideField, 'loops', 'cubeSide', 'Cube Side');
+    cubeSideField.appendChild(cubeSideSelect);
 
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
@@ -2872,7 +2931,7 @@ export class VideoTriggersPanel {
     const audioBtns = document.createElement('div');
     audioBtns.className = 'video-audio-btns';
     audioBtns.append(muteBtn, monoBtn);
-    fitRow.append(fitField, audioBtns);
+    fitRow.append(fitField, cubeSideField, audioBtns);
 
     body.append(trimRow, timingRow, fitRow);
     card.append(top, body);
@@ -2896,6 +2955,8 @@ export class VideoTriggersPanel {
       holdSelect,
       fitField,
       fitSelect,
+      cubeSideField,
+      cubeSideSelect,
       muteBtn,
       monoBtn,
     };
